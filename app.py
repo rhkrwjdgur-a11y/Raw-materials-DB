@@ -239,6 +239,8 @@ def append_data_to_sheet(row_data):
     except Exception as e:
         return str(e)
 
+from functools import lru_cache
+
 def update_row_data(row_index_str, update_dict):
     try:
         creds = get_google_creds()
@@ -246,20 +248,28 @@ def update_row_data(row_index_str, update_dict):
         sh = gc.open_by_key(SHEET_ID)
         worksheet = sh.sheet1
 
-        # A~N열 구글 시트 순서 매핑
+        # A~N열 구글 시트 순서 매핑 (단 1회 batch_update API 호출로 일괄 저장)
         col_map = {
             '코드': 'A', '제품명': 'B', '식품유형': 'C', '원재료명(한글표시사항)': 'D',
             '원산지': 'E', '제조원': 'F', '공급사(판매원)': 'G', '기존알레르기': 'H',
             '신규알레르기': 'I', '검증상태': 'M', '검증결과': 'N'
         }
 
+        batch_payload = []
         for key, val in update_dict.items():
             if key in col_map:
-                worksheet.update_acell(f'{col_map[key]}{row_index_str}', str(val))
+                batch_payload.append({
+                    'range': f'{col_map[key]}{row_index_str}',
+                    'values': [[str(val)]]
+                })
+
+        if batch_payload:
+            worksheet.batch_update(batch_payload)
         return True
     except Exception as e:
         return str(e)
 
+@st.cache_data(ttl=120)
 def load_sheet_data():
     try:
         creds = get_google_creds()
@@ -397,10 +407,11 @@ def normalize_company_name(name, strip_parens=True, strip_branch=True):
     s = re.sub(r'[^가-힣a-zA-Z0-9&]', '', s).lower()
     return s
 
+@lru_cache(maxsize=32768)
 def extract_company_keys(raw_name):
     """상호명에서 주 식별키(본명칭·괄호병기 결합형·영문발음형)와 보조 어근키(일반 업종접미사 생략형)를 추출합니다."""
     if pd.isna(raw_name) or not str(raw_name).strip():
-        return set(), set()
+        return frozenset(), frozenset()
     s = str(raw_name).strip()
     raw_candidates = set()
     c1 = normalize_company_name(s, strip_parens=True, strip_branch=True)
@@ -431,18 +442,21 @@ def extract_company_keys(raw_name):
             primary_keys.add(f2)
 
     stem_keys = set()
-    for pk in list(primary_keys):
+    for pk in primary_keys:
         for suf in GENERIC_CORP_SUFFIXES:
             suf_fold = phonetic_korean_fold(suf)
             if pk.endswith(suf_fold) and len(pk) - len(suf_fold) >= 2:
                 stem_keys.add(pk[:-len(suf_fold)])
 
-    return primary_keys, stem_keys
+    return frozenset(primary_keys), frozenset(stem_keys)
 
+@lru_cache(maxsize=65536)
 def is_same_company(vendor_input, master_vendor, allow_stem=True):
     """두 상호명의 동일 법인 여부를 범용 규칙으로 판별합니다."""
-    p_a, s_a = extract_company_keys(vendor_input)
-    p_b, s_b = extract_company_keys(master_vendor)
+    v_str = "" if pd.isna(vendor_input) else str(vendor_input)
+    m_str = "" if pd.isna(master_vendor) else str(master_vendor)
+    p_a, s_a = extract_company_keys(v_str)
+    p_b, s_b = extract_company_keys(m_str)
     if not p_a or not p_b:
         return False
     if p_a & p_b:
@@ -463,6 +477,7 @@ def convert_kor_model_code(s):
         return out + num_part
     return re.sub(rf'((?:{pron_pat}){{1,3}})(\+?\d+)', repl, s)
 
+@lru_cache(maxsize=32768)
 def normalize_food_item(text):
     """식품·첨가물 이명, 한글 발음 모델코드, 철자 변이를 표준화합니다."""
     s = re.sub(r'^(제품명|품목명)\s*[:：]\s*', '', str(text).strip().lower())
@@ -495,6 +510,7 @@ def normalize_food_item(text):
         s = s.replace(k, v)
     return s
 
+@lru_cache(maxsize=32768)
 def detect_item_form(item_name, food_type=""):
     """품목명 및 식품유형에서 원료의 물리적·규격적 제형(향료/페이스트/농축액/시럽/유지/분말)을 판별합니다."""
     base = re.sub(r'\([^)]*\)', ' ', str(item_name)).lower().strip()
@@ -511,8 +527,8 @@ def detect_item_form(item_name, food_type=""):
 
 def calc_name_similarity(a, b):
     """일반 제형 수식어 착시를 배제한 핵심 원료명 유사도를 계산합니다."""
-    s1 = re.sub(r'[^가-힣a-z0-9+#]', '', normalize_food_item(a))
-    s2 = re.sub(r'[^가-힣a-z0-9+#]', '', normalize_food_item(b))
+    s1 = re.sub(r'[^가-힣a-z0-9+#]', '', normalize_food_item(str(a)))
+    s2 = re.sub(r'[^가-힣a-z0-9+#]', '', normalize_food_item(str(b)))
     if not s1 or not s2:
         return 0.0
     if s1 == s2:
@@ -542,6 +558,7 @@ def calc_name_similarity(a, b):
         return (base_sim * 0.4) + (core_sim * 0.6)
     return base_sim
 
+@lru_cache(maxsize=32768)
 def extract_item_segments(name, vendor_name=""):
     """품목명의 괄호 밖 본명칭과 괄호 안 규격·모델명(원산지·단순중량·위탁사 태그 제외)을 분리 추출합니다."""
     raw = str(name).strip()
@@ -550,7 +567,7 @@ def extract_item_segments(name, vendor_name=""):
     if outside:
         segs.add(normalize_food_item(outside))
 
-    v_clean = re.sub(r'[^가-힣a-z0-9]', '', normalize_food_item(vendor_name))
+    v_clean = re.sub(r'[^가-힣a-z0-9]', '', normalize_food_item(str(vendor_name)))
     noise_pattern = re.compile(r'^(?:\d+kg|\d+g|\d+brix|[가-힣]{2,5}산|호주산혼합|소분|무상사급|공용|저당|분말|호상)$')
     oem_keywords = ("유업", "빙그레", "삼육", "메디칼", "돌코리아", "비알", "프루티홈", "푸르밀", "뉴트리", "이롬", "동원", "파스퇴르", "아티튜드", "소이마스터", "롯데", "해태", "오롯", "넛유", "곽철이")
     for grp in re.findall(r'\(([^)]+)\)', raw):
@@ -564,26 +581,32 @@ def extract_item_segments(name, vendor_name=""):
             if noise_pattern.match(p_alnum) or any(ok in p_alnum for ok in oem_keywords):
                 continue
             segs.add(p_norm)
-    return {re.sub(r'[^가-힣a-z0-9+#]', '', x) for x in segs if re.sub(r'[^가-힣a-z0-9+#]', '', x)}
+    return frozenset(re.sub(r'[^가-힣a-z0-9+#]', '', x) for x in segs if re.sub(r'[^가-힣a-z0-9+#]', '', x))
 
+@lru_cache(maxsize=65536)
 def smart_item_match_score(sub_name, master_name, vendor_name="", sub_food_type=""):
     """제형 호환성 검증(향료 vs 페이스트 등 오매칭 차단) 및 모델번호·이명 기반 일치 점수를 반환합니다."""
-    f_sub = detect_item_form(sub_name, sub_food_type)
-    f_mst = detect_item_form(master_name, "")
+    s_n = "" if pd.isna(sub_name) else str(sub_name)
+    m_n = "" if pd.isna(master_name) else str(master_name)
+    v_n = "" if pd.isna(vendor_name) else str(vendor_name)
+    f_t = "" if pd.isna(sub_food_type) else str(sub_food_type)
+
+    f_sub = detect_item_form(s_n, f_t)
+    f_mst = detect_item_form(m_n, "")
     if f_sub and f_mst and f_sub != f_mst:
         if "flavor" in (f_sub, f_mst) or "paste" in (f_sub, f_mst) or "oil" in (f_sub, f_mst) or "syrup" in (f_sub, f_mst):
             return 0.0
 
-    sub_segs = extract_item_segments(sub_name, vendor_name)
-    mst_segs = extract_item_segments(master_name, vendor_name)
+    sub_segs = extract_item_segments(s_n, v_n)
+    mst_segs = extract_item_segments(m_n, v_n)
     if not sub_segs or not mst_segs:
         return 0.0
 
     if sub_segs & mst_segs:
         return 1.0
 
-    sub_full = normalize_food_item(sub_name)
-    mst_full = normalize_food_item(master_name)
+    sub_full = normalize_food_item(s_n)
+    mst_full = normalize_food_item(m_n)
     model_mst = set(re.findall(r'(?:#\d+|[a-z]+\+?\d+[a-z0-9]*|\d{4,})', mst_full))
     model_sub = set(re.findall(r'(?:#\d+|[a-z]+\+?\d+[a-z0-9]*|\d{4,})', sub_full))
     common_models = {m for m in (model_mst & model_sub) if m not in {"100", "2000"}}
@@ -601,6 +624,21 @@ def smart_item_match_score(sub_name, master_name, vendor_name="", sub_food_type=
             if sim > best:
                 best = sim
     return best
+
+def count_vendor_matched_items(master_df, vendor_name):
+    """전체 유사도 스캔 없이 공급사(판매원) 일치 마스터 품목 수만 초고속으로 반환합니다."""
+    if master_df.empty or '품목코드' not in master_df.columns or not str(vendor_name).strip():
+        return 0
+    unique_vendors = master_df['거래처명'].dropna().astype(str).unique()
+    strict_set = {mv for mv in unique_vendors if is_same_company(vendor_name, mv, allow_stem=False)}
+    target_set = strict_set if strict_set else {mv for mv in unique_vendors if is_same_company(vendor_name, mv, allow_stem=True)}
+    if not target_set:
+        return 0
+    matched_rows = master_df[
+        (master_df['거래처명'].astype(str).isin(target_set)) &
+        (master_df['품목코드'].apply(clean_code_str) != '')
+    ]
+    return len(matched_rows[['품목코드', '품목명', '거래처명']].drop_duplicates())
 
 def filter_master_candidates(master_df, vendor_name, product_name):
     """전체 원재료 명단에서 1순위(동일 공급사 납품 품목) 및 2순위(품목명 유사 품목) 후보군을 압축 추출합니다."""
