@@ -1440,23 +1440,132 @@ else:
         else:
             st.info("구글 시트에 '전체 원재료 명단' 데이터가 없거나 헤더(품목코드, 품목명, 거래처명)를 확인해주세요.")
 
-    # ------------------ [탭 2: AI 검증 및 승인] ------------------
+    # ------------------ [탭 2: AI 검증 및 승인 (10건 페이징 & 부분 갱신 고속 모드)] ------------------
+    _st_fragment = getattr(st, "fragment", getattr(st, "experimental_fragment", lambda f: f))
+
+    @_st_fragment
+    def render_pending_left_panel(row_dict, excel_row_idx, master_df, master_select_options, master_code_lookup):
+        file_id = row_dict.get('파일ID', '')
+        st.markdown("#### 📝 제출 데이터 (수정 가능)")
+
+        edit_maker = st.text_input("제조원", value=row_dict.get('제조원', ''), key=f"e_maker_{excel_row_idx}")
+        edit_vendor = st.text_input("공급사(판매원)", value=row_dict.get('공급사(판매원)', ''), key=f"e_vendor_{excel_row_idx}")
+        edit_name = st.text_input("제품명", value=row_dict.get('제품명', ''), key=f"e_name_{excel_row_idx}")
+        edit_type = st.text_input("식품유형", value=row_dict.get('식품유형', ''), key=f"e_type_{excel_row_idx}")
+        edit_origin = st.text_input("원산지", value=row_dict.get('원산지', ''), key=f"e_origin_{excel_row_idx}")
+        edit_old = st.text_input("기존 알레르기", value=row_dict.get('기존알레르기', ''), key=f"e_old_{excel_row_idx}")
+        edit_new = st.text_input("신규 알레르기", value=row_dict.get('신규알레르기', ''), key=f"e_new_{excel_row_idx}")
+        edit_ing = st.text_area("원재료명(한글표시사항)", value=row_dict.get('원재료명(한글표시사항)', ''), height=150, key=f"e_ing_{excel_row_idx}")
+
+        matched_cnt = count_vendor_matched_items(master_df, edit_vendor)
+        if matched_cnt > 0:
+            st.caption(f"✅ 사내 마스터 내 '{edit_vendor}' 일치 거래처 품목 {matched_cnt}건 확인됨")
+        else:
+            st.caption("ℹ️ 공급사명 완전 일치 거래처 없음 (AI 분석 시 전체 명단 유사 품목으로 확장 탐색)")
+
+        if st.button("🔍 AI 교차검증 및 매칭 분석", key=f"btn_ai_{excel_row_idx}"):
+            if file_id:
+                with st.spinner("드라이브 라벨 분석 및 공급사·제품명 기반 마스터 코드 매칭 중..."):
+                    f_bytes, mime = download_file_from_drive(file_id)
+                    if f_bytes:
+                        candidates_payload, _ = filter_master_candidates(master_df, edit_vendor, edit_name)
+                        updated_vendor_data = {
+                            '제품명': edit_name,
+                            '공급사(판매원)': edit_vendor,
+                            '원재료명(한글표시사항)': edit_ing,
+                            '제조원': edit_maker,
+                            '기존알레르기': edit_old,
+                            '신규알레르기': edit_new
+                        }
+                        result = verify_with_ai(f_bytes, mime, updated_vendor_data, candidates_payload)
+                        match_code = extract_recommended_code(result)
+
+                        st.session_state[f"ai_result_{excel_row_idx}"] = result
+                        st.session_state[f"rec_code_{excel_row_idx}"] = match_code
+                        st.session_state[f"final_code_{excel_row_idx}"] = match_code
+                    else:
+                        st.error("라벨 파일 다운로드 실패")
+            else:
+                st.error("파일 ID가 존재하지 않습니다.")
+
+        if f"ai_result_{excel_row_idx}" in st.session_state:
+            st.markdown("### 📋 AI 판독 및 매칭 결과")
+            ai_result_text = st.session_state[f"ai_result_{excel_row_idx}"]
+
+            if "[불합격]" in ai_result_text:
+                st.markdown(
+                    f'<div style="background-color: #ffcccc; padding: 10px; border-radius: 5px; color: #cc0000; font-weight: bold;">{ai_result_text}</div>',
+                    unsafe_allow_html=True
+                )
+            else:
+                st.info(ai_result_text)
+
+            st.markdown("---")
+
+            def apply_manual_select(row_idx=excel_row_idx):
+                sel_val = st.session_state.get(f"sel_master_{row_idx}", "")
+                if sel_val in master_code_lookup and sel_val != "직접 입력 / AI 추천값 유지":
+                    st.session_state[f"final_code_{row_idx}"] = master_code_lookup[sel_val]
+
+            st.selectbox(
+                "🔎 사내 마스터 명단에서 직접 검색·변경 (선택 시 아래 코드칸에 자동 입력):",
+                options=master_select_options,
+                key=f"sel_master_{excel_row_idx}",
+                on_change=apply_manual_select
+            )
+
+            final_code = st.text_input(
+                "최종 매핑할 '원자재 코드' 입력:",
+                value=st.session_state.get(f"rec_code_{excel_row_idx}", ""),
+                key=f"final_code_{excel_row_idx}"
+            )
+
+            clean_final_code = str(final_code).strip()
+            if clean_final_code in master_code_lookup:
+                st.caption(f"📌 매핑 대상 확인: {master_code_lookup[clean_final_code]}")
+
+            if st.button(f"✅ 코드 '{clean_final_code}' 승인 및 수정사항 전체 DB 저장", type="primary", key=f"btn_approve_{excel_row_idx}"):
+                if clean_final_code and clean_final_code != "없음":
+                    ai_full_text = st.session_state[f"ai_result_{excel_row_idx}"]
+                    update_dict = {
+                        '코드': clean_final_code,
+                        '제품명': edit_name,
+                        '식품유형': edit_type,
+                        '원재료명(한글표시사항)': edit_ing,
+                        '원산지': edit_origin,
+                        '제조원': edit_maker,
+                        '공급사(판매원)': edit_vendor,
+                        '기존알레르기': edit_old,
+                        '신규알레르기': edit_new,
+                        '검증상태': '승인완료',
+                        '검증결과': ai_full_text
+                    }
+                    res = update_row_data(excel_row_idx, update_dict)
+
+                    if res == True:
+                        load_sheet_data.clear()
+                        st.rerun()
+                    else:
+                        st.error(f"저장 에러: {res}")
+                else:
+                    st.error("유효한 원자재 코드를 입력해야 승인할 수 있습니다.")
+
     with admin_tab2:
         col_t2_title, col_t2_btn = st.columns([8, 2])
         with col_t2_title:
             st.markdown("### 🤖 대기열 검증 및 마스터 코드 확정 (인라인 수정 모드)")
-            st.caption("좌측의 폼에서 오타를 직접 수정한 후 승인할 수 있으며, 우측의 라벨 이미지와 실시간으로 대조 가능합니다.")
+            st.caption("10건씩 분할 로드 및 개별 카드 독립 실행을 적용하여 대기시간 없이 즉시 검수·승인할 수 있습니다.")
         with col_t2_btn:
             st.markdown("<div style='margin-top: 15px;'></div>", unsafe_allow_html=True)
             if st.button("🔄 대기 목록 새로고침", key="btn_refresh_tab2", use_container_width=True):
-                st.cache_data.clear()
+                load_sheet_data.clear()
                 st.rerun()
 
         master_select_options = ["직접 입력 / AI 추천값 유지"]
         master_code_lookup = {}
         if not master_df.empty and '품목코드' in master_df.columns:
             for _, m_row in master_df.iterrows():
-                mc = str(m_row.get('품목코드', '')).strip()
+                mc = clean_code_str(m_row.get('품목코드', ''))
                 mn = str(m_row.get('품목명', '')).strip()
                 mv = str(m_row.get('거래처명', '')).strip()
                 if mc:
@@ -1468,131 +1577,118 @@ else:
                         master_code_lookup[mc] = f"[{mc}] {mn} ({mv})"
 
         if not df.empty and '검증상태' in df.columns:
-            pending_df = df[df['검증상태'] == '대기중'].reset_index()
+            pending_all_df = df[df['검증상태'].astype(str).str.strip() == '대기중'].reset_index()
 
-            if pending_df.empty:
+            if pending_all_df.empty:
                 st.success("🎉 현재 대기 중인 검증 건이 없습니다. 모두 승인되었습니다.")
             else:
-                st.warning(f"⚠️ 현재 {len(pending_df)}건의 라벨이 검증 및 승인 대기 중입니다.")
+                pending_all_df['_공급사표시'] = pending_all_df['공급사(판매원)'].fillna('').astype(str).str.strip()
+                pending_all_df['_공급사표시'] = pending_all_df['_공급사표시'].apply(lambda x: x if x else "(공급사 미기재)")
 
-                for _, row in pending_df.iterrows():
-                    excel_row_idx = row['index'] + 2
-                    name = row.get('제품명', '')
-                    vendor_title = row.get('공급사(판매원)', '')
-                    file_id = row.get('파일ID', '')
-                    submit_time = row.get('제출일시', '')
-                    img_url = row.get('이미지링크', '')
+                vendor_counts = pending_all_df['_공급사표시'].value_counts()
+                vendor_filter_opts = [f"전체 공급사 ({len(pending_all_df)}건)"] + [
+                    f"{v_name} ({cnt}건)" for v_name, cnt in vendor_counts.items()
+                ]
+                vendor_opt_map = {
+                    f"{v_name} ({cnt}건)": v_name for v_name, cnt in vendor_counts.items()
+                }
 
-                    with st.expander(f"📦 [대기중] {name} | 공급사: {vendor_title} ({submit_time})", expanded=False):
-                        col_left, col_right = st.columns([4, 6])
+                def reset_tab2_page():
+                    st.session_state["tab2_page"] = 1
 
-                        with col_left:
-                            st.markdown("#### 📝 제출 데이터 (수정 가능)")
+                f_col1, f_col2, f_col3 = st.columns([3.5, 3.5, 3])
+                with f_col1:
+                    sel_vendor_filter = st.selectbox(
+                        "🏢 공급사별 모아보기",
+                        options=vendor_filter_opts,
+                        key="tab2_vendor_filter",
+                        on_change=reset_tab2_page
+                    )
+                with f_col2:
+                    kw_pending = st.text_input(
+                        "🔍 대기 품목명 검색",
+                        placeholder="제품명 키워드 입력...",
+                        key="tab2_kw_filter",
+                        on_change=reset_tab2_page
+                    )
 
-                            edit_maker = st.text_input("제조원", value=row.get('제조원', ''), key=f"e_maker_{excel_row_idx}")
-                            edit_vendor = st.text_input("공급사(판매원)", value=row.get('공급사(판매원)', ''), key=f"e_vendor_{excel_row_idx}")
-                            edit_name = st.text_input("제품명", value=row.get('제품명', ''), key=f"e_name_{excel_row_idx}")
-                            edit_type = st.text_input("식품유형", value=row.get('식품유형', ''), key=f"e_type_{excel_row_idx}")
-                            edit_origin = st.text_input("원산지", value=row.get('원산지', ''), key=f"e_origin_{excel_row_idx}")
-                            edit_old = st.text_input("기존 알레르기", value=row.get('기존알레르기', ''), key=f"e_old_{excel_row_idx}")
-                            edit_new = st.text_input("신규 알레르기", value=row.get('신규알레르기', ''), key=f"e_new_{excel_row_idx}")
-                            edit_ing = st.text_area("원재료명(한글표시사항)", value=row.get('원재료명(한글표시사항)', ''), height=150, key=f"e_ing_{excel_row_idx}")
+                filtered_pending = pending_all_df
+                if sel_vendor_filter in vendor_opt_map:
+                    filtered_pending = filtered_pending[
+                        filtered_pending['_공급사표시'] == vendor_opt_map[sel_vendor_filter]
+                    ]
+                if kw_pending.strip():
+                    filtered_pending = filtered_pending[
+                        filtered_pending['제품명'].astype(str).str.contains(kw_pending.strip(), case=False, na=False)
+                    ]
 
-                            candidates_payload, vendor_matched_df = filter_master_candidates(master_df, edit_vendor, edit_name)
-                            if not vendor_matched_df.empty:
-                                st.caption(f"✅ 사내 마스터 내 '{edit_vendor}' 일치 거래처 품목 {len(vendor_matched_df)}건 확인됨")
-                            else:
-                                st.caption("ℹ️ 공급사명 완전 일치 거래처 없음 (AI 분석 시 전체 명단 유사 품목으로 확장 탐색)")
+                total_filtered = len(filtered_pending)
+                PAGE_SIZE = 10
+                total_pages = max(1, (total_filtered + PAGE_SIZE - 1) // PAGE_SIZE)
 
-                            if st.button(f"🔍 AI 교차검증 및 매칭 분석", key=f"btn_ai_{excel_row_idx}"):
-                                if file_id:
-                                    with st.spinner("드라이브 라벨 분석 및 공급사·제품명 기반 마스터 코드 매칭 중..."):
-                                        f_bytes, mime = download_file_from_drive(file_id)
-                                        if f_bytes:
-                                            updated_vendor_data = {
-                                                '제품명': edit_name,
-                                                '공급사(판매원)': edit_vendor,
-                                                '원재료명(한글표시사항)': edit_ing,
-                                                '제조원': edit_maker,
-                                                '기존알레르기': edit_old,
-                                                '신규알레르기': edit_new
-                                            }
-                                            result = verify_with_ai(f_bytes, mime, updated_vendor_data, candidates_payload)
-                                            match_code = extract_recommended_code(result)
+                if "tab2_page" not in st.session_state:
+                    st.session_state["tab2_page"] = 1
+                if st.session_state["tab2_page"] > total_pages:
+                    st.session_state["tab2_page"] = total_pages
+                if st.session_state["tab2_page"] < 1:
+                    st.session_state["tab2_page"] = 1
 
-                                            st.session_state[f"ai_result_{excel_row_idx}"] = result
-                                            st.session_state[f"rec_code_{excel_row_idx}"] = match_code
-                                            st.session_state[f"final_code_{excel_row_idx}"] = match_code
-                                        else:
-                                            st.error("라벨 파일 다운로드 실패")
-                                else:
-                                    st.error("파일 ID가 존재하지 않습니다.")
+                with f_col3:
+                    st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
+                    p_btn1, p_txt, p_btn2 = st.columns([1, 1.6, 1])
+                    with p_btn1:
+                        if st.button("◀ 이전", disabled=(st.session_state["tab2_page"] <= 1), key="t2_prev_btn", use_container_width=True):
+                            st.session_state["tab2_page"] -= 1
+                            st.rerun()
+                    with p_txt:
+                        st.markdown(
+                            f"<div style='text-align:center; padding-top:7px; font-weight:bold;'>"
+                            f"{st.session_state['tab2_page']} / {total_pages} 페이지</div>",
+                            unsafe_allow_html=True
+                        )
+                    with p_btn2:
+                        if st.button("다음 ▶", disabled=(st.session_state["tab2_page"] >= total_pages), key="t2_next_btn", use_container_width=True):
+                            st.session_state["tab2_page"] += 1
+                            st.rerun()
 
-                            if f"ai_result_{excel_row_idx}" in st.session_state:
-                                st.markdown("### 📋 AI 판독 및 매칭 결과")
-                                ai_result_text = st.session_state[f"ai_result_{excel_row_idx}"]
+                if total_filtered == 0:
+                    st.info("선택한 필터 조건에 해당하는 대기 항목이 없습니다.")
+                else:
+                    cur_p = st.session_state["tab2_page"]
+                    start_i = (cur_p - 1) * PAGE_SIZE
+                    end_i = min(start_i + PAGE_SIZE, total_filtered)
+                    page_df = filtered_pending.iloc[start_i:end_i]
 
-                                if "[불합격]" in ai_result_text:
-                                    st.markdown(f'<div style="background-color: #ffcccc; padding: 10px; border-radius: 5px; color: #cc0000; font-weight: bold;">{ai_result_text}</div>', unsafe_allow_html=True)
-                                else:
-                                    st.info(ai_result_text)
+                    st.warning(
+                        f"⚠️ 전체 대기 {len(pending_all_df)}건 중 조건 일치 {total_filtered}건 "
+                        f"— 현재 **{start_i + 1}~{end_i}번째 ({len(page_df)}건)** 표시 중"
+                    )
 
-                                st.markdown("---")
+                    for _, row in page_df.iterrows():
+                        excel_row_idx = int(row['index']) + 2
+                        name = row.get('제품명', '')
+                        vendor_title = row.get('공급사(판매원)', '')
+                        img_url = row.get('이미지링크', '')
+                        submit_time = row.get('제출일시', '')
 
-                                def apply_manual_select(row_idx=excel_row_idx):
-                                    sel_val = st.session_state.get(f"sel_master_{row_idx}", "")
-                                    if sel_val in master_code_lookup and sel_val != "직접 입력 / AI 추천값 유지":
-                                        st.session_state[f"final_code_{row_idx}"] = master_code_lookup[sel_val]
+                        with st.expander(f"📦 [대기중] {name} | 공급사: {vendor_title} ({submit_time})", expanded=False):
+                            col_left, col_right = st.columns([4, 6])
 
-                                st.selectbox(
-                                    "🔎 사내 마스터 명단에서 직접 검색·변경 (선택 시 아래 코드칸에 자동 입력):",
-                                    options=master_select_options,
-                                    key=f"sel_master_{excel_row_idx}",
-                                    on_change=apply_manual_select
+                            with col_left:
+                                render_pending_left_panel(
+                                    row.to_dict(),
+                                    excel_row_idx,
+                                    master_df,
+                                    master_select_options,
+                                    master_code_lookup
                                 )
 
-                                final_code = st.text_input(
-                                    "최종 매핑할 '원자재 코드' 입력:",
-                                    value=st.session_state.get(f"rec_code_{excel_row_idx}", ""),
-                                    key=f"final_code_{excel_row_idx}"
-                                )
-
-                                clean_final_code = str(final_code).strip()
-                                if clean_final_code in master_code_lookup:
-                                    st.caption(f"📌 매핑 대상 확인: {master_code_lookup[clean_final_code]}")
-
-                                if st.button(f"✅ 코드 '{clean_final_code}' 승인 및 수정사항 전체 DB 저장", type="primary", key=f"btn_approve_{excel_row_idx}"):
-                                    if clean_final_code and clean_final_code != "없음":
-                                        ai_full_text = st.session_state[f"ai_result_{excel_row_idx}"]
-                                        update_dict = {
-                                            '코드': clean_final_code,
-                                            '제품명': edit_name,
-                                            '식품유형': edit_type,
-                                            '원재료명(한글표시사항)': edit_ing,
-                                            '원산지': edit_origin,
-                                            '제조원': edit_maker,
-                                            '공급사(판매원)': edit_vendor,
-                                            '기존알레르기': edit_old,
-                                            '신규알레르기': edit_new,
-                                            '검증상태': '승인완료',
-                                            '검증결과': ai_full_text
-                                        }
-                                        res = update_row_data(excel_row_idx, update_dict)
-
-                                        if res == True:
-                                            st.cache_data.clear()
-                                            st.rerun()
-                                        else:
-                                            st.error(f"저장 에러: {res}")
-                                    else:
-                                        st.error("유효한 원자재 코드를 입력해야 승인할 수 있습니다.")
-
-                        with col_right:
-                            st.markdown("#### 🖼️ 첨부 라벨 원본 뷰어")
-                            if img_url and str(img_url).startswith('http'):
-                                render_inline_viewer(img_url)
-                            else:
-                                st.warning("라벨 이미지가 없습니다.")
+                            with col_right:
+                                st.markdown("#### 🖼️ 첨부 라벨 원본 뷰어")
+                                if img_url and str(img_url).startswith('http'):
+                                    render_inline_viewer(img_url)
+                                else:
+                                    st.warning("라벨 이미지가 없습니다.")
         else:
             st.info("등록된 데이터가 없습니다.")
 
