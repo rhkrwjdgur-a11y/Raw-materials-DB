@@ -212,29 +212,55 @@ def upload_file_to_drive(file_bytes, file_name, mime_type):
         st.error(f"드라이브 업로드 에러: {e}")
         return None, None
 
-def download_file_from_drive(file_id):
+def resolve_drive_file_id(file_id, img_url=""):
+    """시트1의 파일ID 열이 비어 있더라도 이미지링크 URL에서 드라이브 파일 ID를 안전하게 추출합니다."""
+    if file_id and not pd.isna(file_id):
+        fid = str(file_id).strip()
+        if fid and not fid.startswith("http"):
+            return fid
+        m_fid = re.search(r'/d/([a-zA-Z0-9_-]+)', fid) or re.search(r'[?&]id=([a-zA-Z0-9_-]+)', fid)
+        if m_fid:
+            return m_fid.group(1)
+    if img_url and not pd.isna(img_url):
+        u_str = str(img_url).strip()
+        m_url = re.search(r'/d/([a-zA-Z0-9_-]+)', u_str) or re.search(r'[?&]id=([a-zA-Z0-9_-]+)', u_str)
+        if m_url:
+            return m_url.group(1)
+    return ""
+
+def download_file_from_drive(file_id, img_url=""):
+    """드라이브에서 원본 라벨 바이트와 MIME 타입을 다운로드합니다 (0바이트 빈 파일만 정확히 분리)."""
+    clean_id = resolve_drive_file_id(file_id, img_url)
+    if not clean_id:
+        return None, None
+
     try:
-        if not file_id or pd.isna(file_id) or not str(file_id).strip():
-            return None, None
-        clean_id = str(file_id).strip()
         creds = get_google_creds()
         service = build('drive', 'v3', credentials=creds)
 
-        # 0바이트 빈 파일 또는 접근 불가 파일 사전 확인 (다운로드 멈춤 방지)
-        file_metadata = service.files().get(fileId=clean_id, fields='mimeType, size').execute()
+        file_metadata = service.files().get(
+            fileId=clean_id,
+            fields='mimeType, size',
+            supportsAllDrives=True
+        ).execute()
         mime_type = file_metadata.get('mimeType', '')
-        file_size = int(file_metadata.get('size', 0) or 0)
-        if file_size == 0:
+        raw_size = file_metadata.get('size', None)
+
+        # 메타데이터상 크기가 명시적으로 '0'인 빈 파일(미리보기 없음)만 즉시 제외
+        if raw_size is not None and str(raw_size).strip() == '0':
             return None, mime_type
 
-        request = service.files().get(fileId=clean_id)
+        request = service.files().get_media(fileId=clean_id, supportsAllDrives=True)
         file_stream = io.BytesIO()
         downloader = MediaIoBaseDownload(file_stream, request)
         done = False
         while done is False:
             status, done = downloader.next_chunk()
 
-        return file_stream.getvalue(), mime_type
+        data_bytes = file_stream.getvalue()
+        if not data_bytes or len(data_bytes) == 0:
+            return None, mime_type
+        return data_bytes, mime_type
     except Exception:
         return None, None
 
@@ -691,47 +717,62 @@ def extract_recommended_code(ai_text):
             return code_token
     return "없음"
 
-def validate_label_media(file_bytes, mime_type):
-    """첨부 파일이 정상적으로 미리보기·판독 가능한 이미지 또는 PDF인지 검사합니다."""
+def prepare_media_for_gemini(file_bytes, mime_type):
+    """0바이트 빈 파일만 걸러내고, PDF 및 모든 이미지(CMYK·MPO·스캔본 등)를 Gemini 호환 포맷으로 정규화합니다."""
     if not file_bytes or len(file_bytes) == 0:
         return False, None, None
 
     m_str = str(mime_type or "").lower().strip()
 
-    # 1) PDF 파일 헤더 검증
-    if "pdf" in m_str or file_bytes[:4] == b"%PDF":
-        if file_bytes[:4] == b"%PDF" and len(file_bytes) > 64:
-            return True, file_bytes, "application/pdf"
-        return False, None, None
+    # 1) 실제 PDF 시그니처 확인 (앞부분 공백·BOM 허용)
+    pdf_idx = file_bytes[:1024].find(b"%PDF")
+    if pdf_idx != -1:
+        clean_pdf = file_bytes[pdf_idx:] if pdf_idx > 0 else file_bytes
+        return True, clean_pdf, "application/pdf"
 
-    # 2) 이미지 파일 무결성 및 표준 색상모드 검증 (손상 파일·비이미지 문서·CMYK 오류 차단)
+    # 2) 이미지 디코딩 시도 (확장자가 .pdf로 잘못 올라온 이미지 및 CMYK·MPO·1비트 스캔본 자동 RGB 변환)
     try:
         with Image.open(io.BytesIO(file_bytes)) as img:
-            img_format = (img.format or "").upper()
-            img_mode = img.mode
+            img.load()
             w, h = img.size
-            img.verify()
-        if w <= 0 or h <= 0:
-            return False, None, None
-        fmt_mime_map = {
-            "JPEG": "image/jpeg",
-            "JPG": "image/jpeg",
-            "PNG": "image/png",
-            "WEBP": "image/webp",
-            "GIF": "image/gif"
-        }
-        if img_format not in fmt_mime_map or img_mode not in ("RGB", "RGBA", "L", "P"):
-            return False, None, None
-        return True, file_bytes, fmt_mime_map[img_format]
-    except Exception:
-        return False, None, None
+            if w <= 0 or h <= 0:
+                return False, None, None
+            fmt = (img.format or "").upper()
+            mode = img.mode
 
-def match_code_without_image(vendor_data, candidates_payload):
+            if fmt in ("JPEG", "JPG") and mode == "RGB":
+                return True, file_bytes, "image/jpeg"
+            if fmt == "PNG" and mode in ("RGB", "RGBA", "L"):
+                return True, file_bytes, "image/png"
+            if fmt == "WEBP" and mode in ("RGB", "RGBA"):
+                return True, file_bytes, "image/webp"
+
+            if mode in ("RGBA", "LA") or (mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[3])
+                rgb_img = bg
+            else:
+                rgb_img = img.convert("RGB")
+
+            out_buf = io.BytesIO()
+            rgb_img.save(out_buf, format="PNG")
+            return True, out_buf.getvalue(), "image/png"
+    except Exception:
+        pass
+
+    # 3) 바이트 데이터가 존재하고 MIME이 지정되어 있으면 사전 차단하지 않고 원본 전달
+    if len(file_bytes) > 32 and m_str:
+        return True, file_bytes, m_str
+
+    return False, None, None
+
+def match_code_without_image(vendor_data, candidates_payload, reason_label="이미지가 없어 육안 확인이 필요합니다."):
     """라벨 이미지가 없거나 판독 불가할 때 육안 확인 안내와 함께 텍스트 기반 마스터 코드만 자동 매칭합니다."""
     candidates_json = json.dumps(candidates_payload, ensure_ascii=False)
     prompt = f"""
     당신은 식품안전팀의 원자재 마스터 코드 매칭 담당 AI입니다.
-    현재 첨부된 라벨 이미지를 불러올 수 없는 상태이므로, 아래 업체 입력 데이터만을 바탕으로 '사내 원자재 후보 명단(JSON)'에서 가장 일치하는 `품목코드`를 매칭하세요.
+    현재 첨부된 라벨 문서를 자동 판독할 수 없는 상태({reason_label})이므로, 아래 업체 입력 데이터만을 바탕으로 '사내 원자재 후보 명단(JSON)'에서 가장 일치하는 `품목코드`를 매칭하세요.
 
     - 업체 데이터: 제품명({vendor_data['제품명']}), 공급사(판매원)({vendor_data.get('공급사(판매원)', '')}), 제조원({vendor_data['제조원']}), 원재료명({vendor_data['원재료명(한글표시사항)']})
     - 1순위 원칙: `공급사_일치_품목` 리스트 안에서 제품명·제형·모델번호·이명이 일치하는 품목코드를 최우선 선택하세요.
@@ -739,8 +780,8 @@ def match_code_without_image(vendor_data, candidates_payload):
     - 사내 원자재 후보 명단(JSON): {candidates_json}
 
     [출력 형식] (반드시 아래 4줄 양식을 그대로 지켜 순수 텍스트로만 출력하세요)
-    판정: [육안확인필요] (사유: 이미지가 없어 육안 확인이 필요합니다.)
-    상세코멘트: 이미지가 없어 육안 확인이 필요합니다. 우측 다운로드 버튼 또는 원본 서류를 통해 한글표시사항 및 알레르기 성분을 직접 확인해 주세요.
+    판정: [육안확인필요] (사유: {reason_label})
+    상세코멘트: {reason_label} 우측 뷰어(또는 다운로드 파일)를 통해 한글표시사항 및 알레르기 성분을 직접 확인하신 뒤 승인해 주세요.
     매칭근거: (선택한 사내 품목명·거래처명 및 매칭 판단 근거 요약)
     추천매칭코드: (찾아낸 품목코드만 정확히 기재. 명단에 없거나 불확실하면 '없음'으로 기재)
     """
@@ -753,7 +794,6 @@ def match_code_without_image(vendor_data, candidates_payload):
     except Exception:
         pass
 
-    # AI 통신 예외 시 자체 알고리즘으로 1순위 공급사 품목 중 최고 유사도 코드 백업 매칭
     best_code = "없음"
     best_reason = "일치하는 사내 마스터 품목 후보를 찾지 못했습니다. 아래 목록에서 직접 선택하거나 코드를 입력해 주세요."
     best_sc = 0.0
@@ -766,17 +806,16 @@ def match_code_without_image(vendor_data, candidates_payload):
                 best_reason = f"공급사 일치 품목 중 '{item.get('품목명', '')}' ({item.get('거래처명', '')}) 품목과 명칭·모델명이 일치합니다."
 
     return (
-        "판정: [육안확인필요] (사유: 이미지가 없어 육안 확인이 필요합니다.)\n"
-        "상세코멘트: 이미지가 없어 육안 확인이 필요합니다. 우측 다운로드 버튼 또는 원본 서류를 통해 한글표시사항 및 알레르기 성분을 직접 확인해 주세요.\n"
+        f"판정: [육안확인필요] (사유: {reason_label})\n"
+        f"상세코멘트: {reason_label} 우측 뷰어(또는 다운로드 파일)를 통해 한글표시사항 및 알레르기 성분을 직접 확인하신 뒤 승인해 주세요.\n"
         f"매칭근거: {best_reason}\n"
         f"추천매칭코드: {best_code}"
     )
 
 def verify_with_ai(file_bytes, mime_type, vendor_data, candidates_payload):
-    # 1) 이미지/PDF 유무 및 미리보기·판독 가능 여부 사전 검증
-    is_valid_media, valid_bytes, valid_mime = validate_label_media(file_bytes, mime_type)
+    is_valid_media, valid_bytes, valid_mime = prepare_media_for_gemini(file_bytes, mime_type)
     if not is_valid_media:
-        return match_code_without_image(vendor_data, candidates_payload)
+        return match_code_without_image(vendor_data, candidates_payload, "이미지가 없어 육안 확인이 필요합니다.")
 
     candidates_json = json.dumps(candidates_payload, ensure_ascii=False)
     prompt = f"""
@@ -805,9 +844,13 @@ def verify_with_ai(file_bytes, mime_type, vendor_data, candidates_payload):
         file_part = {"mime_type": valid_mime, "data": valid_bytes}
         response = model.generate_content([prompt, file_part])
         return response.text
-    except Exception:
-        # 이미지·PDF 손상 등으로 멀티모달 판독 실패 시에도 멈추지 않고 육안 확인 + 텍스트 코드 매칭으로 전환
-        return match_code_without_image(vendor_data, candidates_payload)
+    except Exception as e:
+        err_short = str(e).splitlines()[0][:120]
+        return match_code_without_image(
+            vendor_data,
+            candidates_payload,
+            f"첨부 문서 AI 판독 오류({err_short})로 인해 육안 확인이 필요합니다."
+        )
 
 def render_inline_viewer(img_url):
     match = re.search(r'/d/([a-zA-Z0-9_-]+)', str(img_url))
@@ -1686,7 +1729,7 @@ else:
                                 if st.button("🔍 AI 교차검증 및 매칭 분석", key=f"btn_ai_{excel_row_idx}"):
                                     st.session_state["tab2_active_row"] = excel_row_idx
                                     with st.spinner("드라이브 라벨 확인 및 공급사·제품명 기반 마스터 코드 매칭 중..."):
-                                        f_bytes, mime = download_file_from_drive(file_id) if file_id else (None, None)
+                                        f_bytes, mime = download_file_from_drive(file_id, img_url)
                                         candidates_payload, _ = filter_master_candidates(master_df, edit_vendor, edit_name)
                                         updated_vendor_data = {
                                             '제품명': edit_name,
