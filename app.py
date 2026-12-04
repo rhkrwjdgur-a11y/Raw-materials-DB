@@ -214,18 +214,28 @@ def upload_file_to_drive(file_bytes, file_name, mime_type):
 
 def download_file_from_drive(file_id):
     try:
+        if not file_id or pd.isna(file_id) or not str(file_id).strip():
+            return None, None
+        clean_id = str(file_id).strip()
         creds = get_google_creds()
         service = build('drive', 'v3', credentials=creds)
-        request = service.files().get_media(fileId=file_id)
+
+        # 0바이트 빈 파일 또는 접근 불가 파일 사전 확인 (다운로드 멈춤 방지)
+        file_metadata = service.files().get(fileId=clean_id, fields='mimeType, size').execute()
+        mime_type = file_metadata.get('mimeType', '')
+        file_size = int(file_metadata.get('size', 0) or 0)
+        if file_size == 0:
+            return None, mime_type
+
+        request = service.files().get(fileId=clean_id)
         file_stream = io.BytesIO()
         downloader = MediaIoBaseDownload(file_stream, request)
         done = False
         while done is False:
             status, done = downloader.next_chunk()
 
-        file_metadata = service.files().get(fileId=file_id, fields='mimeType').execute()
-        return file_stream.getvalue(), file_metadata.get('mimeType')
-    except Exception as e:
+        return file_stream.getvalue(), mime_type
+    except Exception:
         return None, None
 
 def append_data_to_sheet(row_data):
@@ -681,7 +691,93 @@ def extract_recommended_code(ai_text):
             return code_token
     return "없음"
 
+def validate_label_media(file_bytes, mime_type):
+    """첨부 파일이 정상적으로 미리보기·판독 가능한 이미지 또는 PDF인지 검사합니다."""
+    if not file_bytes or len(file_bytes) == 0:
+        return False, None, None
+
+    m_str = str(mime_type or "").lower().strip()
+
+    # 1) PDF 파일 헤더 검증
+    if "pdf" in m_str or file_bytes[:4] == b"%PDF":
+        if file_bytes[:4] == b"%PDF" and len(file_bytes) > 64:
+            return True, file_bytes, "application/pdf"
+        return False, None, None
+
+    # 2) 이미지 파일 무결성 및 표준 색상모드 검증 (손상 파일·비이미지 문서·CMYK 오류 차단)
+    try:
+        with Image.open(io.BytesIO(file_bytes)) as img:
+            img_format = (img.format or "").upper()
+            img_mode = img.mode
+            w, h = img.size
+            img.verify()
+        if w <= 0 or h <= 0:
+            return False, None, None
+        fmt_mime_map = {
+            "JPEG": "image/jpeg",
+            "JPG": "image/jpeg",
+            "PNG": "image/png",
+            "WEBP": "image/webp",
+            "GIF": "image/gif"
+        }
+        if img_format not in fmt_mime_map or img_mode not in ("RGB", "RGBA", "L", "P"):
+            return False, None, None
+        return True, file_bytes, fmt_mime_map[img_format]
+    except Exception:
+        return False, None, None
+
+def match_code_without_image(vendor_data, candidates_payload):
+    """라벨 이미지가 없거나 판독 불가할 때 육안 확인 안내와 함께 텍스트 기반 마스터 코드만 자동 매칭합니다."""
+    candidates_json = json.dumps(candidates_payload, ensure_ascii=False)
+    prompt = f"""
+    당신은 식품안전팀의 원자재 마스터 코드 매칭 담당 AI입니다.
+    현재 첨부된 라벨 이미지를 불러올 수 없는 상태이므로, 아래 업체 입력 데이터만을 바탕으로 '사내 원자재 후보 명단(JSON)'에서 가장 일치하는 `품목코드`를 매칭하세요.
+
+    - 업체 데이터: 제품명({vendor_data['제품명']}), 공급사(판매원)({vendor_data.get('공급사(판매원)', '')}), 제조원({vendor_data['제조원']}), 원재료명({vendor_data['원재료명(한글표시사항)']})
+    - 1순위 원칙: `공급사_일치_품목` 리스트 안에서 제품명·제형·모델번호·이명이 일치하는 품목코드를 최우선 선택하세요.
+    - 2순위 원칙: `공급사_일치_품목`에 해당 품목이 없을 때만 `품목명_유사_참고후보`를 확인하되, 거래처명이 전혀 다른 타사 전용 품목이나 제형이 다른 품목은 추천하지 말고 불확실하면 '없음'으로 기재하세요.
+    - 사내 원자재 후보 명단(JSON): {candidates_json}
+
+    [출력 형식] (반드시 아래 4줄 양식을 그대로 지켜 순수 텍스트로만 출력하세요)
+    판정: [육안확인필요] (사유: 이미지가 없어 육안 확인이 필요합니다.)
+    상세코멘트: 이미지가 없어 육안 확인이 필요합니다. 우측 다운로드 버튼 또는 원본 서류를 통해 한글표시사항 및 알레르기 성분을 직접 확인해 주세요.
+    매칭근거: (선택한 사내 품목명·거래처명 및 매칭 판단 근거 요약)
+    추천매칭코드: (찾아낸 품목코드만 정확히 기재. 명단에 없거나 불확실하면 '없음'으로 기재)
+    """
+    try:
+        model = genai.GenerativeModel(MODEL_NAME)
+        response = model.generate_content(prompt)
+        res_text = response.text
+        if "추천매칭코드" in res_text:
+            return res_text
+    except Exception:
+        pass
+
+    # AI 통신 예외 시 자체 알고리즘으로 1순위 공급사 품목 중 최고 유사도 코드 백업 매칭
+    best_code = "없음"
+    best_reason = "일치하는 사내 마스터 품목 후보를 찾지 못했습니다. 아래 목록에서 직접 선택하거나 코드를 입력해 주세요."
+    best_sc = 0.0
+    for item in candidates_payload.get("공급사_일치_품목", []):
+        sc = smart_item_match_score(vendor_data.get('제품명', ''), item.get('품목명', ''), item.get('거래처명', ''))
+        if sc > best_sc:
+            best_sc = sc
+            if sc >= 0.55:
+                best_code = clean_code_str(item.get('품목코드', '')) or "없음"
+                best_reason = f"공급사 일치 품목 중 '{item.get('품목명', '')}' ({item.get('거래처명', '')}) 품목과 명칭·모델명이 일치합니다."
+
+    return (
+        "판정: [육안확인필요] (사유: 이미지가 없어 육안 확인이 필요합니다.)\n"
+        "상세코멘트: 이미지가 없어 육안 확인이 필요합니다. 우측 다운로드 버튼 또는 원본 서류를 통해 한글표시사항 및 알레르기 성분을 직접 확인해 주세요.\n"
+        f"매칭근거: {best_reason}\n"
+        f"추천매칭코드: {best_code}"
+    )
+
 def verify_with_ai(file_bytes, mime_type, vendor_data, candidates_payload):
+    # 1) 이미지/PDF 유무 및 미리보기·판독 가능 여부 사전 검증
+    is_valid_media, valid_bytes, valid_mime = validate_label_media(file_bytes, mime_type)
+    if not is_valid_media:
+        return match_code_without_image(vendor_data, candidates_payload)
+
     candidates_json = json.dumps(candidates_payload, ensure_ascii=False)
     prompt = f"""
     당신은 식품안전팀의 엄격한 품질관리(QC) AI 검수자입니다.
@@ -706,11 +802,12 @@ def verify_with_ai(file_bytes, mime_type, vendor_data, candidates_payload):
     """
     try:
         model = genai.GenerativeModel(MODEL_NAME)
-        file_part = {"mime_type": mime_type, "data": file_bytes}
+        file_part = {"mime_type": valid_mime, "data": valid_bytes}
         response = model.generate_content([prompt, file_part])
         return response.text
-    except Exception as e:
-        return f"AI 분석 에러: {e}"
+    except Exception:
+        # 이미지·PDF 손상 등으로 멀티모달 판독 실패 시에도 멈추지 않고 육안 확인 + 텍스트 코드 매칭으로 전환
+        return match_code_without_image(vendor_data, candidates_payload)
 
 def render_inline_viewer(img_url):
     match = re.search(r'/d/([a-zA-Z0-9_-]+)', str(img_url))
@@ -1588,29 +1685,23 @@ else:
 
                                 if st.button("🔍 AI 교차검증 및 매칭 분석", key=f"btn_ai_{excel_row_idx}"):
                                     st.session_state["tab2_active_row"] = excel_row_idx
-                                    if file_id:
-                                        with st.spinner("드라이브 라벨 분석 및 공급사·제품명 기반 마스터 코드 매칭 중..."):
-                                            f_bytes, mime = download_file_from_drive(file_id)
-                                            if f_bytes:
-                                                candidates_payload, _ = filter_master_candidates(master_df, edit_vendor, edit_name)
-                                                updated_vendor_data = {
-                                                    '제품명': edit_name,
-                                                    '공급사(판매원)': edit_vendor,
-                                                    '원재료명(한글표시사항)': edit_ing,
-                                                    '제조원': edit_maker,
-                                                    '기존알레르기': edit_old,
-                                                    '신규알레르기': edit_new
-                                                }
-                                                result = verify_with_ai(f_bytes, mime, updated_vendor_data, candidates_payload)
-                                                match_code = extract_recommended_code(result)
+                                    with st.spinner("드라이브 라벨 확인 및 공급사·제품명 기반 마스터 코드 매칭 중..."):
+                                        f_bytes, mime = download_file_from_drive(file_id) if file_id else (None, None)
+                                        candidates_payload, _ = filter_master_candidates(master_df, edit_vendor, edit_name)
+                                        updated_vendor_data = {
+                                            '제품명': edit_name,
+                                            '공급사(판매원)': edit_vendor,
+                                            '원재료명(한글표시사항)': edit_ing,
+                                            '제조원': edit_maker,
+                                            '기존알레르기': edit_old,
+                                            '신규알레르기': edit_new
+                                        }
+                                        result = verify_with_ai(f_bytes, mime, updated_vendor_data, candidates_payload)
+                                        match_code = extract_recommended_code(result)
 
-                                                st.session_state[f"ai_result_{excel_row_idx}"] = result
-                                                st.session_state[f"rec_code_{excel_row_idx}"] = match_code
-                                                st.session_state[f"final_code_{excel_row_idx}"] = match_code
-                                            else:
-                                                st.error("라벨 파일 다운로드 실패")
-                                    else:
-                                        st.error("파일 ID가 존재하지 않습니다.")
+                                        st.session_state[f"ai_result_{excel_row_idx}"] = result
+                                        st.session_state[f"rec_code_{excel_row_idx}"] = match_code
+                                        st.session_state[f"final_code_{excel_row_idx}"] = match_code
 
                                 if f"ai_result_{excel_row_idx}" in st.session_state:
                                     st.markdown("### 📋 AI 판독 및 매칭 결과")
@@ -1619,6 +1710,11 @@ else:
                                     if "[불합격]" in ai_result_text:
                                         st.markdown(
                                             f'<div style="background-color: #ffcccc; padding: 10px; border-radius: 5px; color: #cc0000; font-weight: bold;">{ai_result_text}</div>',
+                                            unsafe_allow_html=True
+                                        )
+                                    elif "[육안확인필요]" in ai_result_text:
+                                        st.markdown(
+                                            f'<div style="background-color: #fff3cd; padding: 10px; border-radius: 5px; border-left: 5px solid #ff9800; color: #856404; font-weight: bold; white-space: pre-wrap;">⚠️ {ai_result_text}</div>',
                                             unsafe_allow_html=True
                                         )
                                     else:
