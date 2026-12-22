@@ -330,8 +330,220 @@ def load_bom_data():
     except Exception:
         return pd.DataFrame()
 
+# ==========================================
+# 구매팀 회신('구매확인') 기반 확정 분류 규칙 (정규 마스터 594건 기준)
+# - 키: (품목코드, 마스터 원본 거래처명)
+# - 구글 시트에 '수취분류' 또는 '구매확인' 열을 직접 추가·수정하면 시트 값이 최우선 적용됩니다.
+# ==========================================
+PURCHASING_EXCLUSION_MAP = {
+    # 1) OEM 원료 (총 76건: 전면 OEM 8개처 61건 + 일부누락 중 OEM 7개처 15건)
+    ("20171", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20188", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20319", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20702", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20703", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20705", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20706", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20707", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20708", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20709", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20710", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20711", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20712", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20713", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20714", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20715", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20716", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20717", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20718", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20722", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20723", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20724", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20726", "롯데칠성(본사)"): ("OEM", "OEM (제조사 케이피씨 제출완료)"),
+    ("20727", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20728", "롯데칠성(본사)"): ("OEM", "OEM (제조사 케이피씨 제출완료)"),
+    ("20739", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20740", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20803", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20804", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20805", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("21074", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("21075", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("21076", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("21077", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("21093", "롯데칠성(본사)"): ("OEM", "OEM"),
+    ("20681", "라라스윗"): ("OEM", "OEM"),
+    ("20910", "라라스윗"): ("OEM", "OEM"),
+    ("20912", "라라스윗"): ("OEM", "OEM"),
+    ("20914", "라라스윗"): ("OEM", "OEM"),
+    ("20915", "라라스윗"): ("OEM", "OEM"),
+    ("20916", "라라스윗"): ("OEM", "OEM"),
+    ("20918", "라라스윗"): ("OEM", "OEM"),
+    ("20919", "라라스윗"): ("OEM", "OEM"),
+    ("20824", "빙그레_808"): ("OEM", "OEM"),
+    ("20825", "빙그레_808"): ("OEM", "OEM"),
+    ("20826", "빙그레_808"): ("OEM", "OEM"),
+    ("20827", "빙그레_808"): ("OEM", "OEM"),
+    ("20830", "빙그레_808"): ("OEM", "OEM"),
+    ("20875", "빙그레_808"): ("OEM", "OEM"),
+    ("20886", "남양유업(천안)_OEM원료"): ("OEM", "OEM"),
+    ("20887", "남양유업(천안)_OEM원료"): ("OEM", "OEM"),
+    ("20888", "남양유업(천안)_OEM원료"): ("OEM", "OEM"),
+    ("20889", "남양유업(천안)_OEM원료"): ("OEM", "OEM"),
+    ("20890", "남양유업(천안)_OEM원료"): ("OEM", "OEM"),
+    ("20446", "롯데웰푸드(주) 파스퇴르"): ("OEM", "OEM"),
+    ("20447", "롯데웰푸드(주) 파스퇴르"): ("OEM", "OEM"),
+    ("20448", "롯데웰푸드(주) 파스퇴르"): ("OEM", "OEM"),
+    ("20449", "롯데웰푸드(주) 파스퇴르"): ("OEM", "OEM"),
+    ("20977", "㈜뉴트리_원료"): ("OEM", "OEM"),
+    ("20761", "서울우유"): ("OEM", "OEM"),
+    ("21127", "이롬(OEM)"): ("OEM", "OEM"),
+    ("20460", "㈜코맥스인터내셔널"): ("OEM", "누락품목 OEM"),
+    ("20697", "㈜코맥스인터내셔널"): ("OEM", "누락품목 OEM"),
+    ("20838", "㈜코맥스인터내셔널"): ("OEM", "누락품목 OEM"),
+    ("20762", "동성글로벌"): ("OEM", "누락품목 OEM"),
+    ("20874", "동성글로벌"): ("OEM", "누락품목 OEM"),
+    ("21094", "동성글로벌"): ("OEM", "누락품목 OEM"),
+    ("20893", "삼정향료"): ("OEM", "누락품목 OEM"),
+    ("20982", "삼정향료"): ("OEM", "누락품목 OEM"),
+    ("20983", "삼정향료"): ("OEM", "누락품목 OEM"),
+    ("21114", "디에프아이"): ("OEM", "누락품목 OEM"),
+    ("21116", "디에프아이"): ("OEM", "누락품목 OEM"),
+    ("20616", "주식회사 제이씨월드(원료)"): ("OEM", "누락품목 OEM"),
+    ("20651", "주식회사 제이씨월드(원료)"): ("OEM", "누락품목 OEM"),
+    ("20863", "㈜중앙타프라"): ("OEM", "누락품목 OEM"),
+    ("20841", "화인향료㈜"): ("OEM", "누락품목 OEM"),
+
+    # 2) 입고예정 없음 / 거래 종료 예정 (총 17건)
+    ("21110", "㈜태향"): ("입고예정없음/거래종료", "거래 종료 예정"),
+    ("20607", "넥스트바이오㈜"): ("입고예정없음/거래종료", "거래 종료 예정"),
+    ("20539", "코스맥스엔에스"): ("입고예정없음/거래종료", "거래 종료 예정"),
+    ("20956", "㈜아로마에프아이"): ("입고예정없음/거래종료", "삼육케어 원료 입고예정 없음"),
+    ("20957", "㈜아로마에프아이"): ("입고예정없음/거래종료", "삼육케어 원료 입고예정 없음"),
+    ("20745", "아그라나프루트코리아㈜"): ("입고예정없음/거래종료", "누락품목 입고예정 없음 (프레시코 제출완료)"),
+    ("20746", "아그라나프루트코리아㈜"): ("입고예정없음/거래종료", "누락품목 입고예정 없음 (프레시코 제출완료)"),
+    ("20747", "아그라나프루트코리아㈜"): ("입고예정없음/거래종료", "누락품목 입고예정 없음 (프레시코 제출완료)"),
+    ("20748", "아그라나프루트코리아㈜"): ("입고예정없음/거래종료", "누락품목 입고예정 없음 (프레시코 제출완료)"),
+    ("20996", "누리지에프에스"): ("입고예정없음/거래종료", "말차시럽 입고예정 없음"),
+    ("21109", "누리지에프에스"): ("입고예정없음/거래종료", "우베향시럽 입고예정 없음"),
+    ("20688", "(주)주피터인터내셔널"): ("입고예정없음/거래종료", "누락품목 입고예정 없음"),
+    ("20961", "(주)주피터인터내셔널"): ("입고예정없음/거래종료", "누락품목 입고예정 없음"),
+    ("20182", "㈜성천"): ("입고예정없음/거래종료", "누락품목 입고예정 없음"),
+    ("20954", "㈜성천"): ("입고예정없음/거래종료", "누락품목 입고예정 없음"),
+    ("20941", "남영상사주식회사"): ("입고예정없음/거래종료", "누락품목 입고예정 없음"),
+    ("20976", "주식회사 앤앤피"): ("입고예정없음/거래종료", "입고예정 없음"),
+
+    # 3) 기타 제외: 사명변경 / 공급사변경 / 원물 / 직수입 수취불가 (총 7건)
+    ("20692", "㈜뉴트렉스테크놀러지"): ("기타 제외", "사명변경(→하이플, 하이플 제출완료)"),
+    ("20766", "㈜뉴트렉스테크놀러지"): ("기타 제외", "사명변경(→하이플, 하이플 제출완료)"),
+    ("20054", "새한실리켐(주)"): ("기타 제외", "공급사 변경(→미성통상)"),
+    ("20381", "새한실리켐(주)"): ("기타 제외", "공급사 변경(→미성통상)"),
+    ("20014", "(주)티알코리아"): ("기타 제외", "원물"),
+    ("20014", "WJ Corporation limited"): ("기타 제외", "원물"),
+    ("20014", "주식회사 비앤아이글로벌(인천세관장)"): ("기타 제외", "직수입, 수취 불가"),
+}
+
+PURCHASING_ACTIVE_MEMO_MAP = {
+    ("20458", "(주)한불화농"): "리마인드 완료",
+    ("20629", "(주)한불화농"): "리마인드 완료",
+    ("20801", "(주)한불화농"): "리마인드 완료",
+    ("20908", "(주)한불화농"): "리마인드 완료",
+    ("21003", "(주)한불화농"): "리마인드 완료",
+    ("21019", "(주)한불화농"): "리마인드 완료",
+    ("20014", "씨.에스에프㈜"): "리마인드 완료",
+    ("20031", "씨.에스에프㈜"): "리마인드 완료",
+    ("20653", "씨.에스에프㈜"): "리마인드 완료",
+    ("20738", "씨.에스에프㈜"): "리마인드 완료",
+    ("20763", "씨.에스에프㈜"): "리마인드 완료",
+    ("20927", "씨.에스에프㈜"): "리마인드 완료",
+    ("20660", "한빛향료"): "리마인드 완료",
+    ("20695", "한빛향료"): "리마인드 완료",
+    ("20759", "한빛향료"): "리마인드 완료",
+    ("20840", "한빛향료"): "리마인드 완료",
+    ("21027", "한빛향료"): "리마인드 완료",
+    ("21090", "한빛향료"): "리마인드 완료",
+    ("20496", "(주)삼익유가공"): "리마인드 완료",
+    ("20617", "(주)삼익유가공"): "리마인드 완료",
+    ("20751", "(주)삼익유가공"): "리마인드 완료",
+    ("21006", "(주)삼익유가공"): "리마인드 완료",
+    ("20352", "㈜동은(탈지)"): "리마인드 완료",
+    ("20365", "㈜동은(탈지)"): "리마인드 완료",
+    ("20859", "㈜동은(탈지)"): "리마인드 완료",
+    ("21062", "㈜동은(탈지)"): "리마인드 완료",
+    ("20444", "㈜엠에스씨"): "12/24까지 제출 가능",
+    ("20698", "㈜엠에스씨"): "12/24까지 제출 가능",
+    ("20699", "㈜엠에스씨"): "12/24까지 제출 가능",
+    ("20872", "㈜엠에스씨"): "12/24까지 제출 가능",
+    ("20980", "(주)청우라이프사이언스"): "리마인드 완료",
+    ("20981", "(주)청우라이프사이언스"): "리마인드 완료",
+    ("21021", "(주)청우라이프사이언스"): "리마인드 완료",
+    ("20296", "㈜네오크레마"): "리마인드 완료",
+    ("20780", "㈜네오크레마"): "리마인드 완료",
+    ("20990", "㈜네오크레마"): "리마인드 완료",
+    ("20025", "현진그린밀 (주)"): "리마인드 완료",
+    ("20169", "현진그린밀 (주)"): "리마인드 완료",
+    ("20490", "현진그린밀 (주)"): "리마인드 완료",
+    ("20054", "미성통상㈜"): "리마인드 완료",
+    ("20381", "미성통상㈜"): "리마인드 완료",
+    ("20673", "알프스"): "리마인드 완료",
+    ("20992", "알프스"): "리마인드 완료",
+    ("21009", "(주)에이치엠"): "리마인드 완료",
+    ("21092", "(주)큐렉소"): "리마인드 완료",
+    ("20551", "㈜동원홈푸드"): "리마인드 완료",
+    ("20965", "가우인터내셔날㈜"): "리마인드 완료",
+    ("20737", "기문물산"): "리마인드 완료",
+    ("20847", "농업회사법인 수산복해"): "리마인드 완료",
+    ("21000", "대상다이브스"): "리마인드 완료",
+    ("20928", "제이원상사(신규)"): "리마인드 완료",
+    ("20077", "케이엔바이오"): "리마인드 완료",
+    ("20966", "피엠아이바이오텍"): "리마인드 완료",
+    ("20050", "㈜아로마에프아이"): "리마인드 완료",
+    ("20423", "㈜아로마에프아이"): "리마인드 완료",
+    ("20425", "㈜아로마에프아이"): "리마인드 완료",
+    ("20894", "㈜아로마에프아이"): "리마인드 완료",
+    ("20895", "㈜아로마에프아이"): "리마인드 완료",
+    ("20062", "누리지에프에스"): "수취 필요 (구매확인: 해야됨)",
+    ("20158", "롯데웰푸드(주) (유지)"): "리마인드 완료",
+    ("20488", "롯데웰푸드(주) (유지)"): "리마인드 완료",
+    ("21152", "롯데웰푸드(주) (유지)"): "리마인드 완료",
+    ("20568", "(주)바름"): "리마인드 완료",
+    ("20891", "(주)바름"): "리마인드 완료",
+    ("21042", "㈜빅솔"): "리마인드 완료",
+    ("20036", "㈜삼화에프앤에프"): "요구르트향(LFE-0234) 누락품목 재요청",
+    ("20603", "㈜티오에프"): "리마인드 완료",
+    ("21034", "비전바이오켐"): "리마인드 완료",
+    ("21055", "남영상사주식회사"): "공급사 변경(빙그레→남영상사) 수취대상",
+    ("21112", "제이에프에프(법인)"): "리마인드 완료",
+    ("21049", "해인향료"): "리마인드 완료",
+}
+
+def clean_code_str(val):
+    """품목코드 문자열 정제 (소수점 .0 등 제거)."""
+    if pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if s.endswith(".0"):
+        s = s[:-2]
+    return s
+
+def parse_sheet_purchasing_tag(raw_tag):
+    """구글 시트에 '수취분류' 또는 '구매확인' 열이 있을 때 표준 분류로 변환합니다."""
+    t = str(raw_tag or "").strip()
+    if not t:
+        return None, ""
+    t_up = t.upper()
+    if "OEM" in t_up:
+        return "OEM", t
+    if any(k in t for k in ("입고예정없음", "입고예정 없음", "거래종료", "거래 종료", "단종")):
+        return "입고예정없음/거래종료", t
+    if any(k in t for k in ("원물", "직수입", "수취 불가", "수취불가", "사명변경", "공급사 변경", "공급사변경", "기타제외", "기타 제외")):
+        return "기타 제외", t
+    if any(k in t for k in ("리마인드", "수취대상", "해야됨", "가능", "재요청")):
+        return "수취대상", t
+    return None, t
+
 def standardize_master_columns(df_m):
-    """전체 원재료 명단의 컬럼명을 품목코드/품목명/거래처명으로 표준화합니다."""
+    """전체 원재료 명단의 컬럼 표준화, 정규(594)/명단외 분리 및 구매팀 수취분류를 자동 매핑합니다."""
     if df_m is None or df_m.empty:
         return pd.DataFrame()
     df_m = df_m.copy()
@@ -342,6 +554,55 @@ def standardize_master_columns(df_m):
         df_m['품목명'] = df_m['원자재명']
     if '거래처명' not in df_m.columns:
         df_m['거래처명'] = ""
+
+    df_m['품목코드'] = df_m['품목코드'].apply(clean_code_str)
+    df_m['거래처명'] = df_m['거래처명'].fillna('').astype(str).str.strip()
+    biz_series = df_m['사업자번호'].fillna('').astype(str).str.strip() if '사업자번호' in df_m.columns else pd.Series([""] * len(df_m), index=df_m.index)
+
+    # [구매팀 확인 공급사 변경 반영] 21055 유청단백분말: 빙그레_원재료 -> 남영상사주식회사 이관
+    transfer_mask = (df_m['품목코드'] == '21055') & (df_m['거래처명'] == '빙그레_원재료')
+    if transfer_mask.any():
+        df_m.loc[transfer_mask, '거래처명'] = '남영상사주식회사'
+        if '사업자번호' in df_m.columns:
+            df_m.loc[transfer_mask, '사업자번호'] = '208-81-11172'
+            biz_series.loc[transfer_mask] = '208-81-11172'
+
+    # [정규 마스터(5자리 코드 & 사업자번호 보유) vs 명단 외 추가 제출분(임시 단축코드 또는 하단 사업자번호 공란) 자동 구분]
+    has_any_biz = (biz_series != '').any()
+    if has_any_biz:
+        is_extra = (df_m['품목코드'].str.len() < 5) | (biz_series == '')
+    else:
+        is_extra = (df_m['품목코드'].str.len() < 5)
+    df_m['마스터구분'] = is_extra.map(lambda x: '명단외추가' if x else '정규마스터')
+
+    # [수취분류 및 구매확인 메모 매핑: 시트 열('수취분류' 또는 '구매확인') 우선 -> 내장 구매팀 확정 맵 기본 적용]
+    sheet_tag_col = next((c for c in ('수취분류', '구매확인') if c in df_m.columns), None)
+    cat_list = []
+    memo_list = []
+    for idx, r in df_m.iterrows():
+        if r['마스터구분'] == '명단외추가':
+            cat_list.append('명단외추가')
+            memo_list.append('정규 마스터 외 업체 추가 제출')
+            continue
+
+        c_key = (r['품목코드'], r['거래처명'])
+        parsed_cat, parsed_memo = (None, "")
+        if sheet_tag_col:
+            parsed_cat, parsed_memo = parse_sheet_purchasing_tag(r.get(sheet_tag_col, ""))
+
+        if parsed_cat:
+            cat_list.append(parsed_cat)
+            memo_list.append(parsed_memo)
+        elif c_key in PURCHASING_EXCLUSION_MAP:
+            ex_cat, ex_memo = PURCHASING_EXCLUSION_MAP[c_key]
+            cat_list.append(ex_cat)
+            memo_list.append(ex_memo)
+        else:
+            cat_list.append('수취대상')
+            memo_list.append(PURCHASING_ACTIVE_MEMO_MAP.get(c_key, parsed_memo))
+
+    df_m['수취분류'] = cat_list
+    df_m['구매확인메모'] = memo_list
     return df_m
 
 @st.cache_data(ttl=600)
@@ -397,20 +658,11 @@ FORM_CATEGORIES = {
     "powder": ("추출물분말", "추출분말", "혼합분말", "분말", "파우더", "powder")
 }
 
-def clean_code_str(val):
-    """품목코드 문자열 정제 (소수점 .0 등 제거)."""
-    if pd.isna(val):
-        return ""
-    s = str(val).strip()
-    if s.endswith(".0"):
-        s = s[:-2]
-    return s
-
 def phonetic_korean_fold(s):
-    """외래어 한글 표기 모음 편차(앤/엔, 애/에, 쇼날/셔널 등)를 표준 발음 형태로 통일합니다."""
+    """외래어 한글 표기 모음 편차 및 협동조합 약칭(농업협동조합->농협)을 표준 형태로 통일합니다."""
     if not s:
         return ""
-    res = s
+    res = s.replace("농업협동조합", "농협")
     res = res.replace("인터내쇼날", "인터내셔널").replace("인터내셔날", "인터내셔널").replace("인터네셔널", "인터내셔널")
     res = res.replace("에치와이", "에이치와이").replace("에치엔", "에이치엔")
     res = res.replace("앤", "엔").replace("애", "에")
@@ -426,69 +678,84 @@ def spell_out_short_english(token):
     return re.sub(r'[a-zA-Z&]+', repl, token)
 
 def normalize_company_name(name, strip_parens=True, strip_branch=True):
-    """법인 기호, 수식어, 사업장(공장·지점 등) 접미사, 괄호 부가정보를 범용 제거합니다."""
+    """법인 기호(농업/어업회사법인 포함), 언더바 부가태그, 사업장 접미사, 괄호 정보를 범용 제거합니다."""
     if pd.isna(name):
         return ""
     s = str(name).strip()
     s = re.sub(r'^(공급사|판매원|제조원|납품업체|거래처|상호명?)\s*[:：]\s*', '', s)
     s = s.replace("㈜", " ").replace("(주)", " ").replace("（주）", " ")
     s = s.replace("(유)", " ").replace("（유）", " ").replace("(합)", " ")
-    s = re.sub(r'(농업회사법인|주식회사|유한회사|유한책임회사|합자회사|합명회사)', ' ', s)
+    s = re.sub(r'(농업회사법인|어업회사법인|영농조합법인|영어조합법인|주식회사|유한회사|유한책임회사|합자회사|합명회사)', ' ', s)
     s = re.sub(r'\b(co\.?,?\s*ltd\.?|corp\.?|inc\.?|llc|limited|company)\b', ' ', s, flags=re.IGNORECASE)
+    if strip_branch:
+        s = re.sub(r'_[^\s/]+', ' ', s)
     if strip_parens:
         s = re.sub(r'\([^)]*\)', ' ', s)
         s = re.sub(r'\[[^\]]*\]', ' ', s)
     if strip_branch:
-        s = re.sub(r'[\s_]*([가-힣]{1,4})?(제?\d+)?(공장|지점|사업소|물류센터|연구소)\b', ' ', s)
+        s = re.sub(r'(인천공장|제천공장|안산공장|천안공장|아산공장|제\d+공장)', ' ', s)
+        s = re.sub(r'[\s_]+([가-힣]{1,4})?(제?\d+)?(공장|지점|사업소|물류센터|연구소)\b', ' ', s)
     s = re.sub(r'[^가-힣a-zA-Z0-9&]', '', s).lower()
     return s
 
 @lru_cache(maxsize=32768)
 def extract_company_keys(raw_name):
-    """상호명에서 주 식별키(본명칭·괄호병기 결합형·영문발음형)와 보조 어근키(일반 업종접미사 생략형)를 추출합니다."""
+    """상호명에서 주 식별키(슬래시 공동거래처 분리 포함)와 보조 어근키를 추출합니다."""
     if pd.isna(raw_name) or not str(raw_name).strip():
         return frozenset(), frozenset()
-    s = str(raw_name).strip()
-    raw_candidates = set()
-    c1 = normalize_company_name(s, strip_parens=True, strip_branch=True)
-    c2 = normalize_company_name(s, strip_parens=False, strip_branch=True)
-    if c1:
-        raw_candidates.add(c1)
-    if c2:
-        raw_candidates.add(c2)
-
-    for pm in re.finditer(r'\(([^)]+)\)', s):
-        inside = pm.group(1).strip()
-        inside_clean = normalize_company_name(inside, strip_parens=True, strip_branch=True)
-        if inside_clean and inside_clean not in IGNORE_PAREN_TAGS:
-            if len(inside_clean) >= 2:
-                raw_candidates.add(inside_clean)
-            after_str = s[pm.end():]
-            combined_after = normalize_company_name(inside + after_str, strip_parens=True, strip_branch=True)
-            if combined_after and len(combined_after) >= 2:
-                raw_candidates.add(combined_after)
+    s_all = str(raw_name).strip()
+    # 타 법인명이 괄호로 병기된 특수 행(롯데칠성(본사)(아로마에프아이))에서 두 법인이 합쳐지는 현상 방지
+    if "롯데칠성" in s_all and "아로마에프아이" in s_all:
+        s_parts = ["롯데칠성(본사)"]
+    else:
+        s_parts = [p.strip() for p in s_all.split('/') if p.strip()]
 
     primary_keys = set()
-    for rc in raw_candidates:
-        f1 = phonetic_korean_fold(rc)
-        f2 = phonetic_korean_fold(spell_out_short_english(rc))
-        if f1:
-            primary_keys.add(f1)
-        if f2:
-            primary_keys.add(f2)
-
     stem_keys = set()
-    for pk in primary_keys:
-        for suf in GENERIC_CORP_SUFFIXES:
-            suf_fold = phonetic_korean_fold(suf)
-            if pk.endswith(suf_fold) and len(pk) - len(suf_fold) >= 2:
-                stem_keys.add(pk[:-len(suf_fold)])
+
+    for s in s_parts:
+        raw_candidates = set()
+        c1 = normalize_company_name(s, strip_parens=True, strip_branch=True)
+        c2 = normalize_company_name(s, strip_parens=False, strip_branch=True)
+        if c1:
+            raw_candidates.add(c1)
+        if c2:
+            raw_candidates.add(c2)
+
+        for pm in re.finditer(r'\(([^)]+)\)', s):
+            inside = pm.group(1).strip()
+            inside_clean = normalize_company_name(inside, strip_parens=True, strip_branch=True)
+            if inside_clean and inside_clean not in IGNORE_PAREN_TAGS:
+                if len(inside_clean) >= 2:
+                    raw_candidates.add(inside_clean)
+                after_str = s[pm.end():]
+                combined_after = normalize_company_name(inside + after_str, strip_parens=True, strip_branch=True)
+                if combined_after and len(combined_after) >= 2:
+                    raw_candidates.add(combined_after)
+
+        part_prim = set()
+        for rc in raw_candidates:
+            f1 = phonetic_korean_fold(rc)
+            f2 = phonetic_korean_fold(spell_out_short_english(rc))
+            if f1:
+                part_prim.add(f1)
+            if f2:
+                part_prim.add(f2)
+        primary_keys.update(part_prim)
+
+        for pk in part_prim:
+            if pk.startswith("한국") and len(pk) >= 4:
+                stem_keys.add(pk[2:])
+            for suf in GENERIC_CORP_SUFFIXES:
+                suf_fold = phonetic_korean_fold(suf)
+                if pk.endswith(suf_fold) and len(pk) - len(suf_fold) >= 2:
+                    stem_keys.add(pk[:-len(suf_fold)])
 
     return frozenset(primary_keys), frozenset(stem_keys)
 
 @lru_cache(maxsize=65536)
 def is_same_company(vendor_input, master_vendor, allow_stem=True):
-    """두 상호명의 동일 법인 여부를 범용 규칙으로 판별합니다."""
+    """두 상호명의 동일 법인 여부를 판별합니다 (끝 1글자 누락 오타 허용 포함)."""
     v_str = "" if pd.isna(vendor_input) else str(vendor_input)
     m_str = "" if pd.isna(master_vendor) else str(master_vendor)
     p_a, s_a = extract_company_keys(v_str)
@@ -497,9 +764,16 @@ def is_same_company(vendor_input, master_vendor, allow_stem=True):
         return False
     if p_a & p_b:
         return True
-    if allow_stem and ((p_a & s_b) or (s_a & p_b)):
-        return True
+    if allow_stem:
+        if (p_a & s_b) or (s_a & p_b):
+            return True
+        for ka in p_a:
+            for kb in p_b:
+                shorter, longer = (ka, kb) if len(ka) <= len(kb) else (kb, ka)
+                if len(shorter) >= 5 and len(longer) - len(shorter) == 1 and longer.startswith(shorter):
+                    return True
     return False
+
 
 def convert_kor_model_code(s):
     """한글 알파벳 발음+숫자 모델코드(예: 지피1417->gp1417, 에프비06->fb06)를 영문 모델코드로 범용 변환합니다."""
@@ -1157,12 +1431,12 @@ else:
     df = load_sheet_data()
     master_df = standardize_master_columns(load_master_data())
 
-    # ------------------ [탭 1: 수취 현황판 (범용 법인통합 & 제형검증 기반 관제)] ------------------
+        # ------------------ [탭 1: 수취 현황판 (구매팀 수취분류·제외 100건 분리 및 실질 모수 관제)] ------------------
     with admin_tab1:
         col_t1_title, col_t1_btn = st.columns([8, 2])
         with col_t1_title:
-            st.markdown("### 📈 협력업체 라벨 제출 현황 및 승인 관제")
-            st.caption("범용 상호 정규화(공장명·모음편차·이니셜·동일법인 통합) 및 원료 제형 검증을 적용하여 ① 전면 미제출 업체, ② 제출 업체 중 누락 품목, ③ 승인/미승인 현황을 정밀 분리합니다.")
+            st.markdown("### 📈 협력업체 라벨 실질 수취 현황 및 승인 관제")
+            st.caption("구매팀 확인 기준 수취 제외(OEM·미입고/거래종료·기타 100건) 및 명단 외 추가 제출분을 분리하여, 실제로 받아야 할 목표 품목(리마인드 대상)만 정밀 추적합니다.")
         with col_t1_btn:
             st.markdown("<div style='margin-top: 15px;'></div>", unsafe_allow_html=True)
             if st.button("🔄 최신 데이터 불러오기", key="t1_btn_refresh", use_container_width=True):
@@ -1170,19 +1444,30 @@ else:
                 st.rerun()
 
         if not master_df.empty and '품목코드' in master_df.columns:
-            master_view = master_df.copy()
-            master_view['품목코드'] = master_view['품목코드'].apply(clean_code_str)
-            master_view = master_view[master_view['품목코드'] != ''].reset_index(drop=True)
-            master_view['거래처명_원본'] = master_view['거래처명'].fillna('').astype(str).str.strip()
-            master_view['거래처_표시명'] = master_view['거래처명_원본'].apply(lambda x: x if x else "(거래처 미기재)")
-            has_biz_col = '사업자번호' in master_view.columns
-            master_view['사업자번호_정제'] = (
-                master_view['사업자번호'].fillna('').astype(str).str.strip() if has_biz_col else ""
+            all_master = master_df.copy()
+            all_master['품목코드'] = all_master['품목코드'].apply(clean_code_str)
+            all_master = all_master[all_master['품목코드'] != ''].reset_index(drop=True)
+            if '마스터구분' not in all_master.columns:
+                all_master['마스터구분'] = '정규마스터'
+            if '수취분류' not in all_master.columns:
+                all_master['수취분류'] = '수취대상'
+            if '구매확인메모' not in all_master.columns:
+                all_master['구매확인메모'] = ''
+
+            has_biz_col = '사업자번호' in all_master.columns
+            all_master['거래처명_원본'] = all_master['거래처명'].fillna('').astype(str).str.strip()
+            all_master['거래처_표시명'] = all_master['거래처명_원본'].apply(lambda x: x if x else "(거래처 미기재)")
+            all_master['사업자번호_정제'] = (
+                all_master['사업자번호'].fillna('').astype(str).str.strip() if has_biz_col else ""
             )
 
-            total_items = len(master_view)
+            # 1) 정규 마스터(594건) vs 명단 외 업체 자체 추가 제출분(21건+) 분리
+            master_view = all_master[all_master['마스터구분'] == '정규마스터'].copy().reset_index(drop=True)
+            extra_master_view = all_master[all_master['마스터구분'] == '명단외추가'].copy().reset_index(drop=True)
 
-            # [범용 동일법인 클러스터링] 마스터 시트 내 표기만 다른 동일 법인 자동 병합 (단, 사업자번호가 서로 다르면 별개 법인으로 보호)
+            total_official_items = len(master_view)
+
+            # 2) 정규 마스터 내 동일 법인 클러스터링 (사업자번호가 서로 다른 법인은 병합 차단, 슬래시 공동거래처는 보조 편입)
             unique_v_rows = []
             for v_disp, grp in master_view.groupby('거래처_표시명', sort=False):
                 biz_set = {b for b in grp['사업자번호_정제'].unique() if b and b != '-'}
@@ -1198,7 +1483,19 @@ else:
             def union_roots(i, j):
                 ri, rj = find_root(i), find_root(j)
                 if ri != rj:
-                    if (bool(unique_v_rows[ri]['biz_set']), unique_v_rows[ri]['count']) >= (bool(unique_v_rows[rj]['biz_set']), unique_v_rows[rj]['count']):
+                    score_i = (
+                        '/' not in unique_v_rows[ri]['v_disp'],
+                        not ('롯데칠성' in unique_v_rows[ri]['v_disp'] and '아로마에프아이' in unique_v_rows[ri]['v_disp']),
+                        bool(unique_v_rows[ri]['biz_set']),
+                        unique_v_rows[ri]['count']
+                    )
+                    score_j = (
+                        '/' not in unique_v_rows[rj]['v_disp'],
+                        not ('롯데칠성' in unique_v_rows[rj]['v_disp'] and '아로마에프아이' in unique_v_rows[rj]['v_disp']),
+                        bool(unique_v_rows[rj]['biz_set']),
+                        unique_v_rows[rj]['count']
+                    )
+                    if score_i >= score_j:
                         parent_map[rj] = ri
                     else:
                         parent_map[ri] = rj
@@ -1227,7 +1524,7 @@ else:
             valid_sub_df = pd.DataFrame()
             if not df.empty:
                 valid_sub_df = df.copy()
-                for req_col in ['코드', '제품명', '식품유형', '공급사(판매원)', '제조원', '검증상태', '제출일시']:
+                for req_col in ['코드', '제품명', '식품유형', '공급사(판매원)', '제조원', '기존알레르기', '신규알레르기', '검증상태', '제출일시']:
                     if req_col not in valid_sub_df.columns:
                         valid_sub_df[req_col] = ""
                 non_empty_mask = (
@@ -1243,18 +1540,23 @@ else:
                 gv: grp['품목명'].astype(str).tolist()
                 for gv, grp in master_view.groupby('통합거래처명', sort=False)
             }
+            vendor_codes_map = {
+                gv: set(grp['품목코드'].astype(str).tolist())
+                for gv, grp in master_view.groupby('통합거래처명', sort=False)
+            }
             all_group_vendors = [k for k in group_aliases.keys() if k != "(거래처 미기재)"]
 
-            code_to_vendors = {}
-            code_to_names = {}
-            for _, r in master_view.iterrows():
+            all_code_to_raw_vendors = {}
+            all_code_to_names = {}
+            for _, r in all_master.iterrows():
                 c_val = r['품목코드']
-                code_to_vendors.setdefault(c_val, []).append(r['통합거래처명'])
-                code_to_names[c_val] = r['품목명']
-            code_to_vendors = {k: list(dict.fromkeys(v)) for k, v in code_to_vendors.items()}
+                all_code_to_raw_vendors.setdefault(c_val, []).append(r['거래처_표시명'])
+                if c_val not in all_code_to_names:
+                    all_code_to_names[c_val] = r['품목명']
 
-            # 공급사(판매원) 기준 2단계 우선순위 매칭 (1순위: 주 식별키 일치 -> 2순위: 업종접미사 생략 어근 일치)
+            # 공급사(판매원) 기준 우선순위 매칭 (단독 거래처명 우선 -> 어근 일치 -> 슬래시 공동거래처 차선)
             def find_matching_master_vendor(s_row):
+                s_code = clean_code_str(s_row.get('코드', ''))
                 s_prod = str(s_row.get('제품명', '')).strip()
                 s_type = str(s_row.get('식품유형', '')).strip()
                 s_vendor = str(s_row.get('공급사(판매원)', '')).strip()
@@ -1265,8 +1567,13 @@ else:
 
                 matched_v_list = [
                     gv for gv in all_group_vendors
-                    if any(is_same_company(target_company, alias, allow_stem=False) for alias in group_aliases[gv])
+                    if any('/' not in alias and is_same_company(target_company, alias, allow_stem=False) for alias in group_aliases[gv])
                 ]
+                if not matched_v_list:
+                    matched_v_list = [
+                        gv for gv in all_group_vendors
+                        if any('/' not in alias and is_same_company(target_company, alias, allow_stem=True) for alias in group_aliases[gv])
+                    ]
                 if not matched_v_list:
                     matched_v_list = [
                         gv for gv in all_group_vendors
@@ -1278,6 +1585,11 @@ else:
                 if len(matched_v_list) == 1:
                     return matched_v_list[0]
 
+                if s_code:
+                    code_matched_gvs = [gv for gv in matched_v_list if s_code in vendor_codes_map.get(gv, set())]
+                    if len(code_matched_gvs) == 1:
+                        return code_matched_gvs[0]
+
                 best_mv, best_sc = matched_v_list[0], -1.0
                 for mv in matched_v_list:
                     scores = [smart_item_match_score(s_prod, it, mv, s_type) for it in vendor_items_map[mv]]
@@ -1287,22 +1599,41 @@ else:
                         best_mv = mv
                 return best_mv
 
+            def is_valid_code_owner(sub_company, raw_vendor_list):
+                if not sub_company:
+                    return False
+                for rv in raw_vendor_list:
+                    if "롯데칠성" in rv and "아로마에프아이" in rv and is_same_company(sub_company, "아로마에프아이", allow_stem=True):
+                        return True
+                    if is_same_company(sub_company, rv, allow_stem=True):
+                        return True
+                return False
+
             code_mismatch_list = []
             if not valid_sub_df.empty:
                 valid_sub_df['_매칭거래처'] = valid_sub_df.apply(find_matching_master_vendor, axis=1)
-                unmatched_sub_df = valid_sub_df[valid_sub_df['_매칭거래처'].isna()].copy()
+                extra_raw_vendors = extra_master_view['거래처_표시명'].unique().tolist()
+
+                def check_extra_vendor(s_row):
+                    if pd.notna(s_row['_매칭거래처']):
+                        return False
+                    tc = str(s_row.get('공급사(판매원)', '')).strip() or str(s_row.get('제조원', '')).strip()
+                    return any(is_same_company(tc, ev, allow_stem=True) for ev in extra_raw_vendors)
+
+                unmatched_mask = valid_sub_df['_매칭거래처'].isna() & (~valid_sub_df.apply(check_extra_vendor, axis=1))
+                unmatched_sub_df = valid_sub_df[unmatched_mask].copy()
 
                 coded_all = valid_sub_df[valid_sub_df['코드'] != '']
                 for _, crow in coded_all.iterrows():
                     sc = crow['코드']
-                    matched_mv = crow['_매칭거래처']
-                    if sc in code_to_vendors:
-                        valid_owners = code_to_vendors[sc]
-                        if matched_mv not in valid_owners:
+                    s_comp = str(crow.get('공급사(판매원)', '')).strip() or str(crow.get('제조원', '')).strip()
+                    if sc in all_code_to_raw_vendors:
+                        raw_owners = all_code_to_raw_vendors[sc]
+                        if not is_valid_code_owner(s_comp, raw_owners):
                             code_mismatch_list.append({
                                 '부여된 코드': sc,
-                                '코드의 마스터 품목명': code_to_names.get(sc, ''),
-                                '코드의 마스터 거래처': ", ".join(valid_owners),
+                                '코드의 마스터 품목명': all_code_to_names.get(sc, ''),
+                                '코드의 마스터 거래처': ", ".join(dict.fromkeys(raw_owners)),
                                 '시트1 제출 제품명': crow.get('제품명', ''),
                                 '시트1 제출 공급사(판매원)': crow.get('공급사(판매원)', ''),
                                 '시트1 제출 제조원': crow.get('제조원', '')
@@ -1312,23 +1643,30 @@ else:
 
             code_mismatch_df = pd.DataFrame(code_mismatch_list)
 
-            # 마스터 통합거래처 단위 품목별 상태 판별
+            # 3) 정규 마스터(594건) 품목별 제출·승인 매칭
             master_view['승인여부'] = False
             master_view['제출여부_통합'] = False
             master_view['매칭된_제출제품명'] = ""
             master_view['미매칭_추가제출_참고'] = ""
 
-            zero_vendor_list = []
-            submitted_vendor_names = set()
+            extra_short_codes = set(extra_master_view[extra_master_view['품목코드'].str.len() < 5]['품목코드'].tolist())
 
             for v_disp, grp in master_view.groupby('통합거래처명', sort=False):
                 m_indices = grp.index.tolist()
                 if not valid_sub_df.empty:
-                    v_subs = valid_sub_df[valid_sub_df['_매칭거래처'] == v_disp].copy()
+                    co_mask = (valid_sub_df['_매칭거래처'] == v_disp)
+                    for idx in m_indices:
+                        raw_mv = master_view.loc[idx, '거래처_표시명']
+                        mc = master_view.loc[idx, '품목코드']
+                        if '/' in raw_mv or ('롯데칠성' in raw_mv and '아로마에프아이' in raw_mv):
+                            extra_co = (valid_sub_df['코드'] == mc) & valid_sub_df['공급사(판매원)'].apply(
+                                lambda sv: is_valid_code_owner(str(sv).strip(), [raw_mv])
+                            )
+                            co_mask = co_mask | extra_co
+                    v_subs = valid_sub_df[co_mask].copy()
                 else:
                     v_subs = pd.DataFrame()
 
-                biz_str = ""
                 if has_biz_col:
                     biz_vals = [str(x).strip() for x in grp['사업자번호_정제'].unique() if str(x).strip() and str(x).strip() != '-']
                     biz_str = ", ".join(biz_vals) if biz_vals else "-"
@@ -1337,16 +1675,7 @@ else:
                             master_view.loc[idx, '사업자번호'] = biz_str
 
                 if v_subs.empty:
-                    item_list_str = ", ".join([f"[{r['품목코드']}] {r['품목명']}" for _, r in grp.iterrows()])
-                    zero_vendor_list.append({
-                        '거래처명': v_disp,
-                        '사업자번호': biz_str,
-                        '미제출 품목수': len(grp),
-                        '마스터 등록 품목 목록': item_list_str
-                    })
                     continue
-
-                submitted_vendor_names.add(v_disp)
 
                 used_sub_indices = set()
                 matched_m_indices = set()
@@ -1355,6 +1684,9 @@ else:
                 coded_subs = v_subs[v_subs['코드'] != '']
                 for s_idx, s_row in coded_subs.iterrows():
                     sc = s_row['코드']
+                    if sc in extra_short_codes:
+                        used_sub_indices.add(s_idx)
+                        continue
                     for idx in m_indices:
                         if master_view.loc[idx, '품목코드'] == sc:
                             master_view.loc[idx, '승인여부'] = True
@@ -1363,103 +1695,185 @@ else:
                             matched_m_indices.add(idx)
                             used_sub_indices.add(s_idx)
 
-                # 2단계: 미승인 대기건 제형·모델번호·이명 기반 1:1 매칭
+                # 2단계: 미승인 대기건(코드 공란) 제형·모델번호·이명 기반 1:1 매칭 (실제 수취대상 품목 우선 매칭)
+                unapproved_subs = v_subs[(v_subs['코드'] == '') & (~v_subs.index.isin(used_sub_indices))]
                 rem_m_indices = [idx for idx in m_indices if idx not in matched_m_indices]
-                rem_subs = v_subs[~v_subs.index.isin(used_sub_indices)]
 
-                if len(m_indices) == 1 and len(rem_m_indices) == 1 and not rem_subs.empty:
-                    only_idx = rem_m_indices[0]
-                    first_s_idx = rem_subs.index[0]
-                    master_view.loc[only_idx, '제출여부_통합'] = True
-                    master_view.loc[only_idx, '매칭된_제출제품명'] = str(rem_subs.loc[first_s_idx, '제품명'])
-                    matched_m_indices.add(only_idx)
-                    used_sub_indices.add(first_s_idx)
-                elif rem_m_indices and not rem_subs.empty:
-                    pair_candidates = []
-                    for idx in rem_m_indices:
-                        m_name = master_view.loc[idx, '품목명']
-                        for s_idx, s_row in rem_subs.iterrows():
-                            s_name = str(s_row.get('제품명', ''))
-                            s_type = str(s_row.get('식품유형', ''))
-                            sc_val = smart_item_match_score(s_name, m_name, v_disp, s_type)
-                            if sc_val >= 0.60:
-                                pair_candidates.append((sc_val, idx, s_idx, s_name))
-                    pair_candidates.sort(key=lambda x: x[0], reverse=True)
-                    for sc_val, idx, s_idx, s_name in pair_candidates:
-                        if idx not in matched_m_indices and s_idx not in used_sub_indices:
-                            master_view.loc[idx, '제출여부_통합'] = True
-                            master_view.loc[idx, '매칭된_제출제품명'] = s_name
-                            matched_m_indices.add(idx)
-                            used_sub_indices.add(s_idx)
+                if rem_m_indices and not unapproved_subs.empty:
+                    active_rem_m = [idx for idx in rem_m_indices if master_view.loc[idx, '수취분류'] == '수취대상']
+                    if len(active_rem_m) == 1 and len(m_indices) == 1:
+                        only_idx = active_rem_m[0]
+                        first_s_idx = unapproved_subs.index[0]
+                        master_view.loc[only_idx, '제출여부_통합'] = True
+                        master_view.loc[only_idx, '매칭된_제출제품명'] = str(unapproved_subs.loc[first_s_idx, '제품명'])
+                        matched_m_indices.add(only_idx)
+                        used_sub_indices.add(first_s_idx)
+                    else:
+                        pair_candidates = []
+                        for idx in rem_m_indices:
+                            m_name = master_view.loc[idx, '품목명']
+                            prio_bonus = 0.02 if master_view.loc[idx, '수취분류'] == '수취대상' else 0.0
+                            for s_idx, s_row in unapproved_subs.iterrows():
+                                s_name = str(s_row.get('제품명', ''))
+                                s_type = str(s_row.get('식품유형', ''))
+                                sc_val = smart_item_match_score(s_name, m_name, v_disp, s_type)
+                                if sc_val >= 0.60:
+                                    pair_candidates.append((sc_val + prio_bonus, idx, s_idx, s_name))
+                        pair_candidates.sort(key=lambda x: x[0], reverse=True)
+                        for _, idx, s_idx, s_name in pair_candidates:
+                            if idx not in matched_m_indices and s_idx not in used_sub_indices:
+                                master_view.loc[idx, '제출여부_통합'] = True
+                                master_view.loc[idx, '매칭된_제출제품명'] = s_name
+                                matched_m_indices.add(idx)
+                                used_sub_indices.add(s_idx)
 
-                leftover_subs = v_subs[~v_subs.index.isin(used_sub_indices)]
-                if not leftover_subs.empty:
-                    leftover_names = ", ".join(leftover_subs['제품명'].astype(str).tolist())
+                leftover_unapproved = v_subs[(v_subs['코드'] == '') & (~v_subs.index.isin(used_sub_indices))]
+                if not leftover_unapproved.empty:
+                    leftover_names = ", ".join(leftover_unapproved['제품명'].astype(str).tolist())
                     for idx in m_indices:
                         if not master_view.loc[idx, '제출여부_통합']:
-                            master_view.loc[idx, '미매칭_추가제출_참고'] = f"동일업체 타명칭 제출건 확인필요: {leftover_names}"
+                            master_view.loc[idx, '미매칭_추가제출_참고'] = f"대기중 타명칭 제출건 확인필요: {leftover_names}"
 
-            # 결과 데이터프레임 구성
+            # 4) 실질 수취대상(494건) vs 수취 제외(100건: OEM / 입고예정없음·거래종료 / 기타 제외) 분리 집계
+            active_master_df = master_view[master_view['수취분류'] == '수취대상'].copy()
+            excluded_master_df = master_view[master_view['수취분류'] != '수취대상'].copy()
+
+            zero_vendor_list = []
+            partial_missing_rows = []
+
+            for v_disp, grp in active_master_df.groupby('통합거래처명', sort=False):
+                sub_act = int(grp['제출여부_통합'].sum())
+                miss_grp = grp[grp['제출여부_통합'] == False]
+                miss_cnt = len(miss_grp)
+                if miss_cnt == 0:
+                    continue
+
+                biz_vals = [str(x).strip() for x in grp['사업자번호_정제'].unique() if str(x).strip() and str(x).strip() != '-']
+                biz_str = ", ".join(biz_vals) if biz_vals else "-"
+
+                if sub_act == 0:
+                    memos = list(dict.fromkeys([m for m in grp['구매확인메모'].tolist() if m]))
+                    item_list_str = ", ".join([f"[{r['품목코드']}] {r['품목명']}" for _, r in miss_grp.iterrows()])
+                    zero_vendor_list.append({
+                        '거래처명': v_disp,
+                        '사업자번호': biz_str,
+                        '미제출 품목수': miss_cnt,
+                        '구매팀 확인': ", ".join(memos) if memos else "리마인드 완료",
+                        '받아야 할 품목 목록': item_list_str
+                    })
+                else:
+                    for _, mr in miss_grp.iterrows():
+                        partial_missing_rows.append(mr)
+
             zero_vendors_df = pd.DataFrame(zero_vendor_list)
+            partial_missing_items_df = pd.DataFrame(partial_missing_rows)
+            if not partial_missing_items_df.empty:
+                partial_missing_items_df['거래처명'] = partial_missing_items_df['통합거래처명']
+                partial_missing_items_df['구매팀 확인'] = partial_missing_items_df['구매확인메모'].apply(lambda x: x if x else "리마인드 완료")
 
-            partial_missing_items_df = master_view[
-                (master_view['통합거래처명'].isin(submitted_vendor_names)) &
-                (master_view['제출여부_통합'] == False)
-            ].copy()
-            partial_missing_items_df['거래처명'] = partial_missing_items_df['통합거래처명']
+            # 명단 외 추가 제출분(코드 열 제외) 상세 테이블 구성
+            extra_display_list = []
+            norm_biz_lookup = {
+                gv: ", ".join([b for b in grp['사업자번호_정제'].unique() if b and b != '-']) or "-"
+                for gv, grp in master_view.groupby('통합거래처명', sort=False)
+            }
+            for _, erow in extra_master_view.iterrows():
+                ec = erow['품목코드']
+                en = str(erow.get('품목명', '')).strip()
+                ev = erow['거래처_표시명']
+                matched_gv = next((gv for gv in all_group_vendors if is_same_company(ev, gv, allow_stem=True)), None)
+                ebiz = norm_biz_lookup.get(matched_gv, "-") if matched_gv else "-"
 
-            approved_master_df = master_view[master_view['승인여부'] == True].copy()
-            unapproved_master_df = master_view[master_view['승인여부'] == False].copy()
+                s_hits = valid_sub_df[valid_sub_df['코드'] == ec] if not valid_sub_df.empty else pd.DataFrame()
+                if not s_hits.empty:
+                    h0 = s_hits.iloc[0]
+                    e_sup = str(h0.get('공급사(판매원)', '')).strip() or ev
+                    e_type = str(h0.get('식품유형', '')).strip()
+                    e_mkr = str(h0.get('제조원', '')).strip()
+                    e_old = clean_allergen_text(h0.get('기존알레르기', ''))
+                    e_new = clean_allergen_text(h0.get('신규알레르기', ''))
+                else:
+                    e_sup, e_type, e_mkr, e_old, e_new = ev, "-", "-", "-", "-"
+
+                extra_display_list.append({
+                    '품목명': en,
+                    '거래처명(공급사)': e_sup,
+                    '사업자번호': ebiz,
+                    '식품유형': e_type,
+                    '제조원': e_mkr,
+                    '기존알레르기': e_old,
+                    '신규알레르기': e_new
+                })
+            extra_no_code_df = pd.DataFrame(extra_display_list)
+
+            # KPI 및 승인/대기 집계
+            target_total_cnt = len(active_master_df)
+            target_submitted_cnt = int(active_master_df['제출여부_통합'].sum())
+            target_approved_cnt = int(active_master_df['승인여부'].sum())
+            target_remaining_cnt = target_total_cnt - target_submitted_cnt
+
+            zero_item_cnt = int(zero_vendors_df['미제출 품목수'].sum()) if not zero_vendors_df.empty else 0
+            part_item_cnt = len(partial_missing_items_df)
+            part_vendor_cnt = partial_missing_items_df['거래처명'].nunique() if not partial_missing_items_df.empty else 0
+
+            excl_total_cnt = len(excluded_master_df)
+            excl_oem_cnt = int((excluded_master_df['수취분류'] == 'OEM').sum())
+            excl_stop_cnt = int((excluded_master_df['수취분류'] == '입고예정없음/거래종료').sum())
+            excl_etc_cnt = int((excluded_master_df['수취분류'] == '기타 제외').sum())
+
             pending_sheet_df = valid_sub_df[valid_sub_df['검증상태'] == '대기중'].copy() if not valid_sub_df.empty else pd.DataFrame()
+            approved_master_df = master_view[master_view['승인여부'] == True].copy()
+            unapproved_active_df = active_master_df[active_master_df['승인여부'] == False].copy()
 
-            total_submitted_master_cnt = int(master_view['제출여부_통합'].sum())
-            total_approved_master_cnt = len(approved_master_df)
-            submit_rate_pct = round((total_submitted_master_cnt / total_items) * 100, 1) if total_items > 0 else 0.0
-            approve_rate_pct = round((total_approved_master_cnt / total_items) * 100, 1) if total_items > 0 else 0.0
+            submit_rate_pct = round((target_submitted_cnt / target_total_cnt) * 100, 1) if target_total_cnt > 0 else 0.0
+            approve_rate_pct = round((target_approved_cnt / target_total_cnt) * 100, 1) if target_total_cnt > 0 else 0.0
             check_needed_cnt = len(unmatched_sub_df) + len(code_mismatch_df)
 
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("🔴 아예 안 낸 업체 (0건 제출)", f"{len(zero_vendors_df)}개사")
-            k2.metric("🟡 낸 업체의 누락 품목 (승인·미승인 무관)", f"{len(partial_missing_items_df)}건", f"{partial_missing_items_df['거래처명'].nunique() if not partial_missing_items_df.empty else 0}개사")
-            k3.metric("🔵 시트1 미승인(검수 대기중)", f"{len(pending_sheet_df)}건")
-            k4.metric("🟢 마스터 코드 승인 완료", f"{total_approved_master_cnt} / {total_items}건", f"승인률 {approve_rate_pct}%")
+            # 상단 핵심 KPI 5열 배치 (실질 수취 대상 중심)
+            k1, k2, k3, k4, k5 = st.columns(5)
+            k1.metric("🔴 전면 미제출 (실수취 대상)", f"{len(zero_vendors_df)}개사 / {zero_item_cnt}건")
+            k2.metric("🟡 일부 누락 (실수취 대상)", f"{part_item_cnt}건", f"{part_vendor_cnt}개사")
+            k3.metric("🎯 잔여 총 수취 목표", f"{target_remaining_cnt}건", f"실목표 {target_total_cnt}건 중")
+            k4.metric("🔵 시트1 미승인(검수 대기)", f"{len(pending_sheet_df)}건")
+            k5.metric("🟢 실수취 목표 승인완료", f"{target_approved_cnt} / {target_total_cnt}건", f"승인률 {approve_rate_pct}%")
 
             st.progress(min(1.0, submit_rate_pct / 100.0))
             st.markdown(
-                f"**[제출 기준(승인·미승인 합산)] 전체 {total_items}건 중 {total_submitted_master_cnt}건 접수 확인 ({submit_rate_pct}%)** "
-                f"&nbsp;|&nbsp; **[승인 기준] {total_approved_master_cnt}건 코드 확정 ({approve_rate_pct}%)**"
+                f"**[실질 수취 기준(제외 {excl_total_cnt}건 분리)] 목표 {target_total_cnt}건 중 {target_submitted_cnt}건 접수 확인 ({submit_rate_pct}%) · 남은 수취 대상 {target_remaining_cnt}건** "
+                f"&nbsp;|&nbsp; *참고: 정규 마스터 {total_official_items}건 = 실수취 목표 {target_total_cnt}건 + 수취제외 {excl_total_cnt}건(OEM {excl_oem_cnt} · 미입고/종료 {excl_stop_cnt} · 기타 {excl_etc_cnt}) / 명단 외 추가제출 {len(extra_no_code_df)}건*"
             )
 
             st.markdown("---")
 
-            sub_tab1, sub_tab2, sub_tab3, sub_tab4 = st.tabs([
-                f"🔴 1. 아예 안 낸 업체 명단 ({len(zero_vendors_df)}개사)",
-                f"🟡 2. 낸 업체 중 누락 품목 ({len(partial_missing_items_df)}건)",
-                f"⚖️ 3. 승인 / 미승인 검수 현황 (대기 {len(pending_sheet_df)}건 · 승인 {total_approved_master_cnt}건)",
-                f"⚠️ 4. 상호 미매칭 / 코드 오매핑 점검 ({check_needed_cnt}건)"
+            sub_tab1, sub_tab2, sub_tab3, sub_tab4, sub_tab5 = st.tabs([
+                f"🔴 1. 실제 미제출 업체 ({len(zero_vendors_df)}개사 · {zero_item_cnt}건)",
+                f"🟡 2. 실제 일부 누락 품목 ({part_item_cnt}건 · {part_vendor_cnt}개사)",
+                f"📁 3. 수취 제외·예외 분류 ({excl_total_cnt}건)",
+                f"➕ 4. 명단 외 추가 제출 ({len(extra_no_code_df)}건)",
+                f"⚖️ 5. 승인/대기 현황 & 점검 (대기 {len(pending_sheet_df)}건)"
             ])
 
             with sub_tab1:
-                st.caption("공급사(판매원) 기준으로 '시트1'에 단 1건도 제출하지 않은 업체 명단입니다.")
+                st.caption("구매팀 확인('리마인드 완료' 등) 기준 실제로 받아야 하는 업체 중, 아직 정규 품목이 1건도 접수되지 않은 전면 미제출 업체입니다. (OEM·미입고·거래종료·원물 등은 3번 탭으로 분리됨)")
                 if zero_vendors_df.empty:
-                    st.success("🎉 전면 미제출 업체가 없습니다!")
+                    st.success("🎉 실제 수취 대상 중 전면 미제출 업체가 모두 해소되었습니다!")
                 else:
-                    q_zero = st.text_input("🔍 업체명 또는 품목명 검색:", key="t1_zero_search")
+                    q_zero = st.text_input("🔍 미제출 업체명 또는 품목명 검색:", key="t1_zero_search")
                     view_zero = zero_vendors_df.copy()
                     if q_zero.strip():
                         kw = q_zero.strip()
                         view_zero = view_zero[
                             view_zero['거래처명'].astype(str).str.contains(kw, case=False, na=False) |
-                            view_zero['마스터 등록 품목 목록'].astype(str).str.contains(kw, case=False, na=False)
+                            view_zero['받아야 할 품목 목록'].astype(str).str.contains(kw, case=False, na=False)
                         ]
 
                     zero_cols = (
-                        ['거래처명', '사업자번호', '미제출 품목수', '마스터 등록 품목 목록']
+                        ['거래처명', '사업자번호', '미제출 품목수', '구매팀 확인', '받아야 할 품목 목록']
                         if has_biz_col else
-                        ['거래처명', '미제출 품목수', '마스터 등록 품목 목록']
+                        ['거래처명', '미제출 품목수', '구매팀 확인', '받아야 할 품목 목록']
                     )
                     st.dataframe(
-                        view_zero[zero_cols].sort_values(by='미제출 품목수', ascending=False),
+                        view_zero[zero_cols].sort_values(by=['미제출 품목수', '거래처명'], ascending=[False, True]),
                         use_container_width=True,
                         hide_index=True
                     )
@@ -1467,29 +1881,33 @@ else:
                     c_dl1, c_dl2 = st.columns(2)
                     with c_dl1:
                         st.download_button(
-                            label=f"📥 아예 안 낸 업체 명단 다운로드 ({len(view_zero)}개사 / CSV)",
+                            label=f"📥 실제 전면 미제출 업체 요약 다운로드 ({len(view_zero)}개사 / CSV)",
                             data=convert_df_to_csv(view_zero[zero_cols]),
-                            file_name="원자재 한글라벨 미제출_업체명단.csv",
+                            file_name="실수취대상_전면미제출_업체명단.csv",
                             mime="text/csv",
                             key="t1_dl_zero_vendors"
                         )
                     with c_dl2:
                         zero_v_set = set(view_zero['거래처명'].tolist())
-                        z_item_cols = ['품목코드', '품목명', '거래처명', '사업자번호'] if has_biz_col else ['품목코드', '품목명', '거래처명']
-                        z_items_df = master_view[master_view['통합거래처명'].isin(zero_v_set)].copy()
+                        z_items_df = active_master_df[
+                            (active_master_df['통합거래처명'].isin(zero_v_set)) &
+                            (active_master_df['제출여부_통합'] == False)
+                        ].copy()
                         z_items_df['거래처명'] = z_items_df['통합거래처명']
+                        z_items_df['구매팀 확인'] = z_items_df['구매확인메모'].apply(lambda x: x if x else "리마인드 완료")
+                        z_item_cols = ['품목코드', '품목명', '거래처명', '사업자번호', '구매팀 확인'] if has_biz_col else ['품목코드', '품목명', '거래처명', '구매팀 확인']
                         st.download_button(
-                            label=f"📥 아예 안 낸 업체의 품목별 상세 다운로드 ({len(z_items_df)}건 / CSV)",
+                            label=f"📥 실제 전면 미제출 품목별 상세 다운로드 ({len(z_items_df)}건 / CSV)",
                             data=convert_df_to_csv(z_items_df[z_item_cols]),
-                            file_name="전면_미제출_품목상세.csv",
+                            file_name="실수취대상_전면미제출_품목상세.csv",
                             mime="text/csv",
                             key="t1_dl_zero_items"
                         )
 
             with sub_tab2:
-                st.caption("1건 이상 제출한 공급사들 중에서, 이미 제출된 품목(승인완료 + 미승인 대기중 일치건 모두 포함)을 제외하고 아직 안 들어온 누락 품목과 거래처명입니다.")
+                st.caption("1건 이상 제출한 공급사 중, 구매팀 제외 품목(OEM·입고예정 없음 등)을 빼고 실제로 추가 수취해야 하는 누락 품목 리스트입니다.")
                 if partial_missing_items_df.empty:
-                    st.success("🎉 제출 업체 중 누락된 품목이 없습니다!")
+                    st.success("🎉 실제 수취 대상 중 일부 누락 품목이 모두 해소되었습니다!")
                 else:
                     q_part = st.text_input("🔍 누락 품목명, 품목코드 또는 거래처명 검색:", key="t1_part_search")
                     view_part_items = partial_missing_items_df.copy()
@@ -1504,6 +1922,7 @@ else:
                     part_item_cols = ['품목코드', '품목명', '거래처명']
                     if has_biz_col:
                         part_item_cols.append('사업자번호')
+                    part_item_cols.append('구매팀 확인')
                     if (view_part_items['미매칭_추가제출_참고'] != "").any():
                         part_item_cols.append('미매칭_추가제출_참고')
 
@@ -1514,14 +1933,14 @@ else:
                     )
 
                     st.download_button(
-                        label=f"📥 제출 업체 중 누락 품목 리스트 다운로드 ({len(view_part_items)}건 / CSV)",
+                        label=f"📥 실제 일부 누락 품목 리스트 다운로드 ({len(view_part_items)}건 / CSV)",
                         data=convert_df_to_csv(view_part_items[part_item_cols]),
-                        file_name="제출업체_누락품목_리스트.csv",
+                        file_name="실수취대상_일부누락_품목리스트.csv",
                         mime="text/csv",
                         key="t1_dl_part_items"
                     )
 
-                    st.markdown("#### 🔎 특정 거래처 선택 시 [누락 품목 vs 시트1 실제 제출 내역] 1:1 확인")
+                    st.markdown("#### 🔎 특정 거래처 선택 시 [남은 누락 품목 vs 시트1 실제 제출 내역] 1:1 확인")
                     part_vendor_opts = sorted(view_part_items['거래처명'].unique().tolist())
                     sel_v = st.selectbox(
                         "확인할 거래처를 선택하세요:",
@@ -1531,8 +1950,8 @@ else:
                     if sel_v != "선택하세요":
                         cd1, cd2 = st.columns(2)
                         with cd1:
-                            v_miss = view_part_items[view_part_items['거래처명'] == sel_v][['품목코드', '품목명']]
-                            st.error(f"🔴 [{sel_v}] 미제출 누락 품목 ({len(v_miss)}건)")
+                            v_miss = view_part_items[view_part_items['거래처명'] == sel_v][['품목코드', '품목명', '구매팀 확인']]
+                            st.error(f"🔴 [{sel_v}] 실제 받아야 할 누락 품목 ({len(v_miss)}건)")
                             st.dataframe(v_miss, use_container_width=True, hide_index=True)
                         with cd2:
                             v_sub_list = valid_sub_df[valid_sub_df['_매칭거래처'] == sel_v] if not valid_sub_df.empty else pd.DataFrame()
@@ -1542,7 +1961,70 @@ else:
                                 st.dataframe(v_sub_list[s_cols], use_container_width=True, hide_index=True)
 
             with sub_tab3:
-                st.caption("독촉 명단과 별개로, 내부 품질검수 기준인 '미승인(검수 대기)' 건과 '승인 완료(거래처·코드 정상 확정)' 건을 따로 관리합니다.")
+                st.caption("구매팀 확인 결과 독촉 및 필수 수취 모수에서 제외된 품목들(OEM / 입고예정 없음·거래종료 / 기타 사명·공급사변경·원물·직수입)을 별도 보관·조회합니다.")
+                ex_c1, ex_c2, ex_c3 = st.columns(3)
+                ex_c1.metric("🏷️ OEM 원료 제외", f"{excl_oem_cnt}건")
+                ex_c2.metric("⛔ 입고예정 없음 / 거래종료", f"{excl_stop_cnt}건")
+                ex_c3.metric("📎 기타 제외 (변경·원물·직수입)", f"{excl_etc_cnt}건")
+
+                sel_ex_cat = st.radio(
+                    "조회할 제외 분류 선택:",
+                    options=[
+                        f"전체 제외 품목 ({excl_total_cnt}건)",
+                        f"OEM ({excl_oem_cnt}건)",
+                        f"입고예정없음/거래종료 ({excl_stop_cnt}건)",
+                        f"기타 제외 ({excl_etc_cnt}건)"
+                    ],
+                    horizontal=True,
+                    key="t1_excl_radio"
+                )
+
+                view_excl = excluded_master_df.copy()
+                view_excl['거래처명'] = view_excl['통합거래처명']
+                view_excl['제외 사유(구매확인)'] = view_excl['구매확인메모']
+                view_excl['현재 시트1 제출여부'] = view_excl['제출여부_통합'].map(lambda x: "제출됨" if x else "미제출(제외)")
+
+                if sel_ex_cat.startswith("OEM"):
+                    view_excl = view_excl[view_excl['수취분류'] == 'OEM']
+                elif sel_ex_cat.startswith("입고예정없음"):
+                    view_excl = view_excl[view_excl['수취분류'] == '입고예정없음/거래종료']
+                elif sel_ex_cat.startswith("기타 제외"):
+                    view_excl = view_excl[view_excl['수취분류'] == '기타 제외']
+
+                ex_cols = ['수취분류', '품목코드', '품목명', '거래처명']
+                if has_biz_col:
+                    ex_cols.append('사업자번호')
+                ex_cols.extend(['제외 사유(구매확인)', '현재 시트1 제출여부'])
+
+                st.dataframe(
+                    view_excl[ex_cols].sort_values(by=['수취분류', '거래처명', '품목코드']),
+                    use_container_width=True,
+                    hide_index=True
+                )
+                st.download_button(
+                    label=f"📥 선택한 수취 제외 품목 리스트 다운로드 ({len(view_excl)}건 / CSV)",
+                    data=convert_df_to_csv(view_excl[ex_cols]),
+                    file_name="수취제외_분류별_품목리스트.csv",
+                    mime="text/csv",
+                    key="t1_dl_excl"
+                )
+
+            with sub_tab4:
+                st.caption("정규 마스터(594건)에는 없으나 협력업체가 자체 제출한 품목 목록입니다. (임시 품목코드를 제외하고 표시)")
+                if extra_no_code_df.empty:
+                    st.info("명단 외 추가 제출 품목이 없습니다.")
+                else:
+                    st.dataframe(extra_no_code_df, use_container_width=True, hide_index=True)
+                    st.download_button(
+                        label=f"📥 명단 외 추가 제출 품목 다운로드 ({len(extra_no_code_df)}건 · 코드 제외 / CSV)",
+                        data=convert_df_to_csv(extra_no_code_df),
+                        file_name="명단외_업체추가제출_품목리스트.csv",
+                        mime="text/csv",
+                        key="t1_dl_extra_nocode"
+                    )
+
+            with sub_tab5:
+                st.caption("내부 품질검수 기준인 '시트1 미승인(검수 대기)' 목록과 '정규 마스터 승인 완료' 목록 및 코드 오매핑 여부를 관리합니다.")
                 col_a1, col_a2 = st.columns(2)
                 with col_a1:
                     st.warning(f"🔵 시트1 미승인(검수 대기중) 제출 목록 ({len(pending_sheet_df)}건)")
@@ -1552,31 +2034,25 @@ else:
                         p_cols = [c for c in ['제품명', '공급사(판매원)', '제조원', '식품유형', '제출일시'] if c in pending_sheet_df.columns]
                         st.dataframe(pending_sheet_df[p_cols], use_container_width=True, hide_index=True)
                 with col_a2:
-                    st.success(f"🟢 마스터 코드 승인 완료 리스트 ({len(approved_master_df)}건)")
-                    app_cols = ['품목코드', '품목명', '거래처명']
+                    st.success(f"🟢 정규 마스터 코드 승인 완료 리스트 ({len(approved_master_df)}건)")
+                    app_cols = ['품목코드', '품목명', '거래처명', '수취분류']
                     st.dataframe(approved_master_df[app_cols], use_container_width=True, hide_index=True)
 
-                with st.expander(f"📋 마스터 전체 기준 미승인 품목 전체 보기 ({len(unapproved_master_df)}건 — 미제출 + 대기중 포함)"):
-                    st.dataframe(unapproved_master_df[['품목코드', '품목명', '거래처명']], use_container_width=True, hide_index=True)
+                with st.expander(f"📋 실수취 목표({target_total_cnt}건) 중 미승인 품목 전체 보기 ({len(unapproved_active_df)}건 — 미제출 + 대기중 포함)"):
+                    st.dataframe(unapproved_active_df[['품목코드', '품목명', '통합거래처명', '구매확인메모']], use_container_width=True, hide_index=True)
 
-            with sub_tab4:
-                st.markdown("##### 1) 🚨 타 거래처 코드 오매핑 의심 건 (다른 공급사 제출건에 타사 코드가 부여된 항목)")
-                st.caption("공급사명과 부여된 마스터 코드의 거래처명이 서로 다른 항목입니다. 원래 거래처의 제출 건수로는 카운트되지 않습니다.")
-                if code_mismatch_df.empty:
-                    st.success("✅ 타 거래처 코드로 잘못 매핑된 승인 건이 없습니다.")
-                else:
-                    st.error(f"🚨 공급사명과 부여된 마스터 코드의 거래처명이 다른 항목이 {len(code_mismatch_df)}건 발견되었습니다. (구글 시트 A열 코드 확인 권장)")
-                    st.dataframe(code_mismatch_df, use_container_width=True, hide_index=True)
-
-                st.markdown("---")
-                st.markdown("##### 2) ⚠️ 마스터 거래처명과 상호가 매칭되지 않은 제출건")
-                st.caption("업체가 시트1에 제출했으나 공급사(판매원) 명칭이 마스터 명단과 연결되지 않은 항목입니다.")
-                if unmatched_sub_df.empty:
-                    st.success("🎉 시트1의 모든 제출건이 마스터 거래처명과 100% 정상 매칭되었습니다.")
-                else:
-                    st.warning(f"⚠️ 마스터 거래처명과 상호가 매칭되지 않은 제출건이 {len(unmatched_sub_df)}건 있습니다.")
-                    u_cols = [c for c in ['검증상태', '코드', '제품명', '공급사(판매원)', '제조원', '제출일시'] if c in unmatched_sub_df.columns]
-                    st.dataframe(unmatched_sub_df[u_cols], use_container_width=True, hide_index=True)
+                with st.expander(f"⚠️ 상호 미매칭 / 타 거래처 코드 부여 점검 ({check_needed_cnt}건)"):
+                    st.markdown("##### 1) 타 거래처 코드 부여 참고 항목")
+                    if code_mismatch_df.empty:
+                        st.success("✅ 타 거래처 코드가 부여된 승인 건이 없습니다.")
+                    else:
+                        st.dataframe(code_mismatch_df, use_container_width=True, hide_index=True)
+                    st.markdown("##### 2) 마스터 거래처명과 상호가 매칭되지 않은 제출건")
+                    if unmatched_sub_df.empty:
+                        st.success("🎉 시트1의 모든 제출건이 마스터 거래처명과 정상 매칭되었습니다.")
+                    else:
+                        u_cols = [c for c in ['검증상태', '코드', '제품명', '공급사(판매원)', '제조원', '제출일시'] if c in unmatched_sub_df.columns]
+                        st.dataframe(unmatched_sub_df[u_cols], use_container_width=True, hide_index=True)
         else:
             st.info("구글 시트에 '전체 원재료 명단' 데이터가 없거나 헤더(품목코드, 품목명, 거래처명)를 확인해주세요.")
 
