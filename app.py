@@ -548,12 +548,15 @@ def standardize_master_columns(df_m):
         return pd.DataFrame()
     df_m = df_m.copy()
     df_m.columns = [str(c).strip() for c in df_m.columns]
+    if '구매확인메모' in df_m.columns and '마스터구분' in df_m.columns:
+        return df_m
     if '원자재코드' in df_m.columns and '품목코드' not in df_m.columns:
         df_m['품목코드'] = df_m['원자재코드']
     if '원자재명' in df_m.columns and '품목명' not in df_m.columns:
         df_m['품목명'] = df_m['원자재명']
     if '거래처명' not in df_m.columns:
         df_m['거래처명'] = ""
+
 
     df_m['품목코드'] = df_m['품목코드'].apply(clean_code_str)
     df_m['거래처명'] = df_m['거래처명'].fillna('').astype(str).str.strip()
